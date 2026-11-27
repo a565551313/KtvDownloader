@@ -51,6 +51,14 @@ namespace KtvDownloader.Services
             new Regex(@"Video:.*?(\d{2,5})x(\d{2,5})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         /// <summary>
+        /// 像素宽高比：<c>[SAR 32:27 DAR 16:9]</c>。
+        /// 有 SAR 时叠加坐标必须换算到显示像素，否则文字/图片会被横向拉伸。
+        /// 没有 SAR（方形像素）时缺省 1:1。
+        /// </summary>
+        private static readonly Regex SampleAspectRegex =
+            new Regex(@"\[SAR\s+(\d+):(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        /// <summary>
         /// <c>ffmpeg -encoders</c> 输出里的视频编码器行：能力标志 + 编码器名。
         /// 首字符必须是 V（视频），排除掉 A（音频）和 S（字幕）。
         /// </summary>
@@ -315,6 +323,21 @@ namespace KtvDownloader.Services
                 {
                     info.VideoWidth = width;
                     info.VideoHeight = height;
+
+                    // 解析 SAR：720x480 的 DVD 视频常带 [SAR 32:27 DAR 16:9]。
+                    // 叠加坐标必须用显示像素（720*32/27≈854），否则文字/图片横向拉伸。
+                    var sar = SampleAspectRegex.Match(stderr);
+                    if (sar.Success)
+                    {
+                        int sarW, sarH;
+                        if (int.TryParse(sar.Groups[1].Value, out sarW) &&
+                            int.TryParse(sar.Groups[2].Value, out sarH) &&
+                            sarW > 0 && sarH > 0)
+                        {
+                            info.SampleAspectWidth = sarW;
+                            info.SampleAspectHeight = sarH;
+                        }
+                    }
                 }
             }
 
@@ -481,8 +504,17 @@ namespace KtvDownloader.Services
                 return result;
             }
 
+            // 用"显示尺寸"而非存储尺寸算叠加坐标：
+            // 720x480 + SAR 32:27 的片源实际按 854x480(16:9) 显示，
+            // 若按 720x480 放文字/图片，成品会被横向拉宽（圆形变椭圆）。
+            // 导出比例 / 清晰度：叠加坐标按"导出后的画面"算，与剪辑窗口的画布一致。
+            int frameWidth, frameHeight;
+            var frameFilter = OverlayFilterBuilder.BuildFrameFilter(
+                composition, probe.DisplayWidth, probe.DisplayHeight, out frameWidth, out frameHeight);
+
             var plan = OverlayFilterBuilder.Build(
-                composition, probe.VideoWidth, probe.VideoHeight, _overlayAssets);
+                composition, frameWidth, frameHeight, _overlayAssets,
+                probe.SampleAspectWidth, probe.SampleAspectHeight, frameFilter);
 
             foreach (var warning in plan.Warnings)
             {
@@ -841,9 +873,16 @@ namespace KtvDownloader.Services
 
             try
             {
+                // 验证参数必须与实跑（BuildVideoEncoderOptions）一致，
+                // 否则会出现「验证通过但真烧录失败」——例如 nvenc 裸跑能过，
+                // 但带上软编 preset=veryfast 就报错。这里把同样的 encoder 选项拼进去实测。
+                var encoderOptions = FfmpegArguments.BuildVideoEncoderOptions(
+                    encoderName,
+                    new OverlayComposition().VideoPreset,   // 默认 preset（当前为 veryfast）
+                    23);
                 var arguments = "-hide_banner -loglevel error -f lavfi"
                                 + " -i nullsrc=size=64x64:rate=25:duration=0.2"
-                                + " -frames:v 5 -c:v " + encoderName
+                                + " -frames:v 5 " + encoderOptions
                                 + " -f null -";
 
                 var result = Run(arguments, ProbeTimeout, CancellationToken.None);
@@ -887,7 +926,7 @@ namespace KtvDownloader.Services
                     encoders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
                     // 行形如：  V..... h264_nvenc           NVIDIA NVENC H.264 encoder
-                    foreach (var match in EncoderLineRegex.Matches(result.StdOut))
+                    foreach (Match match in EncoderLineRegex.Matches(result.StdOut))
                     {
                         encoders.Add(match.Groups[1].Value);
                     }
@@ -985,6 +1024,98 @@ namespace KtvDownloader.Services
                 SafeDelete(outputMp4);
                 return false;
             }
+        }
+
+        public Task<string[]> ExtractAudioAsync(
+            string source,
+            string outputDirectory,
+            string baseFileName,
+            bool wav,
+            VocalOption vocal,
+            int audioBitrateKbps,
+            int accomp,
+            CancellationToken cancellationToken = default(CancellationToken))
+        {
+            return Task.Run(() => ExtractAudio(source, outputDirectory, baseFileName, wav, vocal,
+                audioBitrateKbps, accomp, cancellationToken), cancellationToken);
+        }
+
+        private string[] ExtractAudio(
+            string source,
+            string outputDirectory,
+            string baseFileName,
+            bool wav,
+            VocalOption vocal,
+            int audioBitrateKbps,
+            int accomp,
+            CancellationToken cancellationToken)
+        {
+            var produced = new List<string>();
+            if (!IsFfmpegAvailable || !File.Exists(source)) return produced.ToArray();
+
+            if (!Directory.Exists(outputDirectory)) Directory.CreateDirectory(outputDirectory);
+
+            var tracks = CountAudioTracks(source, cancellationToken);
+            if (tracks <= 0)
+            {
+                _logger.Warn("源文件没有音轨，无法导出音频: " + source);
+                return produced.ToArray();
+            }
+
+            var extension = wav ? ".wav" : ".mp3";
+            var safeBase = string.IsNullOrWhiteSpace(baseFileName)
+                ? Path.GetFileNameWithoutExtension(source)
+                : baseFileName.ToSafeFileName();
+
+            // (输出文件, 是否原唱)；KeepBoth 只出一个文件，用第一条音轨（或原始双声道）。
+            var jobs = new List<KeyValuePair<string, bool?>>();
+            switch (vocal)
+            {
+                case VocalOption.OriginalOnly:
+                    jobs.Add(new KeyValuePair<string, bool?>(safeBase + extension, true));
+                    break;
+                case VocalOption.AccompanimentOnly:
+                    jobs.Add(new KeyValuePair<string, bool?>(safeBase + extension, false));
+                    break;
+                case VocalOption.SplitBoth:
+                    jobs.Add(new KeyValuePair<string, bool?>(safeBase + SongFileNaming.OriginalSuffix + extension, true));
+                    jobs.Add(new KeyValuePair<string, bool?>(safeBase + SongFileNaming.AccompanimentSuffix + extension, false));
+                    break;
+                default:
+                    jobs.Add(new KeyValuePair<string, bool?>(safeBase + extension, null));
+                    break;
+            }
+
+            foreach (var job in jobs)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var output = Path.Combine(outputDirectory, job.Key);
+                var trackIndex = 0;
+                string pan = null;
+
+                if (job.Value.HasValue)
+                {
+                    if (tracks >= 2) trackIndex = job.Value.Value ? 0 : 1;              // 双音轨：0=原唱 1=伴奏
+                    else pan = FfmpegArguments.BuildPanFilter(accomp, job.Value.Value);  // 单音轨：按声道取
+                }
+
+                var arguments = FfmpegArguments.BuildExtractAudioArguments(
+                    source, output, wav, trackIndex, pan, audioBitrateKbps);
+                var result = Run(arguments, RunTimeout, cancellationToken);
+
+                if (result.TimedOut || result.ExitCode != 0 || !File.Exists(output))
+                {
+                    _logger.Warn("导出音频失败 " + output + " exit=" + result.ExitCode + " " + result.Tail);
+                    SafeDelete(output);
+                    continue;
+                }
+
+                _logger.Info("导出音频完成: " + output);
+                produced.Add(output);
+            }
+
+            return produced.ToArray();
         }
 
         public Task<SplitResult> SplitVocalAsync(

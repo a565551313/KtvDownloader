@@ -42,8 +42,9 @@ namespace KtvDownloader.Tests
         [TestMethod]
         public void 路径_反斜杠换成正斜杠()
         {
-            // 反斜杠在滤镜语法里是转义符，C:\temp 里的 \t 会被吃掉。
-            Assert.AreEqual("C:/Windows/Fonts/simhei.ttf",
+            // 反斜杠换正斜杠，且盘符冒号必须转义成 \:，
+            // 否则 fontfile 加载失败、中文渲染成方块（实测字形像素 666 vs 正确 745）。
+            Assert.AreEqual("C\\:/Windows/Fonts/simhei.ttf",
                 FfmpegFilterText.ToFilterPath(@"C:\Windows\Fonts\simhei.ttf"));
             Assert.AreEqual(string.Empty, FfmpegFilterText.ToFilterPath(null));
         }
@@ -107,10 +108,11 @@ namespace KtvDownloader.Tests
         public void 编码器_硬编各家吃不同的质量参数()
         {
             // 传错 ffmpeg 会直接失败退出，所以每家的写法必须对。
-            Assert.AreEqual("-c:v h264_nvenc -preset veryfast -cq 20",
+            // nvenc/qsv 不认软编名 veryfast，映射成 fast 后才不会烧录失败。
+            Assert.AreEqual("-c:v h264_nvenc -preset fast -cq 20",
                 FfmpegArguments.BuildVideoEncoderOptions("h264_nvenc", "veryfast", 20));
 
-            Assert.AreEqual("-c:v h264_qsv -preset veryfast -global_quality 20",
+            Assert.AreEqual("-c:v h264_qsv -preset fast -global_quality 20",
                 FfmpegArguments.BuildVideoEncoderOptions("h264_qsv", "veryfast", 20));
 
             // 没列进来的硬编不猜参数，用编码器默认值 —— 画质不可控但至少能跑通。
@@ -672,6 +674,13 @@ At least one output file must be specified";
             Assert.AreEqual(720, probe.VideoWidth);
             Assert.AreEqual(576, probe.VideoHeight);
             Assert.AreEqual(200.10, probe.DurationSeconds, 0.001);
+
+            // SAR 16:15 的 PAL 片源：显示宽 = 720*16/15 = 768，
+            // 叠加坐标必须用显示尺寸，否则成品画面被横向拉伸。
+            Assert.AreEqual(16, probe.SampleAspectWidth);
+            Assert.AreEqual(15, probe.SampleAspectHeight);
+            Assert.AreEqual(768, probe.DisplayWidth);
+            Assert.AreEqual(576, probe.DisplayHeight);
         }
 
         [TestMethod]
@@ -769,8 +778,6 @@ At least one output file must be specified";
                 var original = new OverlayComposition
                 {
                     Enabled = true,
-                    ShowInPreview = true,
-                    BurnOnDownload = false,
                     VideoEncoder = "h264_nvenc",
                     VideoPreset = "medium",
                     VideoCrf = 18
@@ -798,8 +805,6 @@ At least one output file must be specified";
                 var loaded = store.Load();
 
                 Assert.IsTrue(loaded.Enabled);
-                Assert.IsTrue(loaded.ShowInPreview);
-                Assert.IsFalse(loaded.BurnOnDownload);
                 Assert.AreEqual("h264_nvenc", loaded.VideoEncoder);
                 // 显式选择的编码器必须原样往返，不能被"优化"成 auto。
                 Assert.AreEqual("medium", loaded.VideoPreset);
@@ -989,7 +994,7 @@ At least one output file must be specified";
             element.Normalize();
             composition.Elements.Add(element);
 
-            Assert.AreEqual(16, OverlayEditorForm.SuggestSampleSeconds(composition));
+            Assert.AreEqual(16, ClipEditorForm.SuggestSampleSeconds(composition));
         }
 
         [TestMethod]
@@ -998,7 +1003,7 @@ At least one output file must be specified";
             var composition = new OverlayComposition { Enabled = true };
             composition.Elements.Add(OverlayTextPresets.CreateImageElement("a.png"));
 
-            Assert.AreEqual(5, OverlayEditorForm.SuggestSampleSeconds(composition));
+            Assert.AreEqual(5, ClipEditorForm.SuggestSampleSeconds(composition));
         }
 
         [TestMethod]
@@ -1014,7 +1019,7 @@ At least one output file must be specified";
             element.Normalize();
             composition.Elements.Add(element);
 
-            Assert.AreEqual(30, OverlayEditorForm.SuggestSampleSeconds(composition));
+            Assert.AreEqual(30, ClipEditorForm.SuggestSampleSeconds(composition));
         }
 
         #endregion
@@ -1147,7 +1152,6 @@ At least one output file must be specified";
 
             // 于是烧录照样会跑起来：跳过这个元素，把原因写进 BurnInResult.Warnings
             // 告诉用户（DownloadService 会把第一条塞进进度消息），而不是整首静默不烧。
-            var composition = new OverlayComposition { Enabled = true, BurnOnDownload = true };
             composition.Elements.Add(element);
             Assert.IsTrue(composition.HasAnyRenderable());
         }

@@ -28,24 +28,30 @@ namespace KtvDownloader.Forms
             this.txtDatabasePath = new System.Windows.Forms.TextBox();
             this.lblDatabase = new System.Windows.Forms.Label();
             this.grpDefaults = new System.Windows.Forms.GroupBox();
-            this.numPageSize = new System.Windows.Forms.NumericUpDown();
-            this.lblPageSize = new System.Windows.Forms.Label();
             this.numConcurrency = new System.Windows.Forms.NumericUpDown();
             this.lblConcurrency = new System.Windows.Forms.Label();
-            this.chkDefaultConvertMp4 = new System.Windows.Forms.CheckBox();
-            this.cboDefaultVocal = new System.Windows.Forms.ComboBox();
-            this.lblDefaultVocal = new System.Windows.Forms.Label();
-            this.cboDefaultResolution = new System.Windows.Forms.ComboBox();
-            this.lblDefaultResolution = new System.Windows.Forms.Label();
             this.cboPreviewDuration = new System.Windows.Forms.ComboBox();
             this.lblPreviewDuration = new System.Windows.Forms.Label();
+            this.chkCleanPreviewCache = new System.Windows.Forms.CheckBox();
+            this.chkCleanLogs = new System.Windows.Forms.CheckBox();
+            this.chkCleanTempFiles = new System.Windows.Forms.CheckBox();
+            this.chkCleanExportOutput = new System.Windows.Forms.CheckBox();
+            this.chkCleanClipConfigs = new System.Windows.Forms.CheckBox();
+            this.chkCleanDownloads = new System.Windows.Forms.CheckBox();
+            this.chkCleanFavorites = new System.Windows.Forms.CheckBox();
+            this.chkCleanDatabase = new System.Windows.Forms.CheckBox();
+            this.chkCleanSettings = new System.Windows.Forms.CheckBox();
+            this.chkCleanAll = new System.Windows.Forms.CheckBox();
+            this.grpCleanup = new System.Windows.Forms.GroupBox();
+            this.btnCleanup = new System.Windows.Forms.Button();
+            this.lblCleanupHint = new System.Windows.Forms.Label();
             this.panelButtons = new System.Windows.Forms.Panel();
             this.btnCancel = new System.Windows.Forms.Button();
             this.btnOk = new System.Windows.Forms.Button();
             this.grpPaths.SuspendLayout();
             this.grpDefaults.SuspendLayout();
-            ((System.ComponentModel.ISupportInitialize)(this.numPageSize)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.numConcurrency)).BeginInit();
+            this.grpCleanup.SuspendLayout();
             this.panelButtons.SuspendLayout();
             this.SuspendLayout();
             // 
@@ -162,44 +168,18 @@ namespace KtvDownloader.Forms
             | System.Windows.Forms.AnchorStyles.Right)));
             this.grpDefaults.Controls.Add(this.cboPreviewDuration);
             this.grpDefaults.Controls.Add(this.lblPreviewDuration);
-            this.grpDefaults.Controls.Add(this.numPageSize);
-            this.grpDefaults.Controls.Add(this.lblPageSize);
             this.grpDefaults.Controls.Add(this.numConcurrency);
             this.grpDefaults.Controls.Add(this.lblConcurrency);
-            this.grpDefaults.Controls.Add(this.chkDefaultConvertMp4);
-            this.grpDefaults.Controls.Add(this.cboDefaultVocal);
-            this.grpDefaults.Controls.Add(this.lblDefaultVocal);
-            this.grpDefaults.Controls.Add(this.cboDefaultResolution);
-            this.grpDefaults.Controls.Add(this.lblDefaultResolution);
             this.grpDefaults.Location = new System.Drawing.Point(12, 150);
             this.grpDefaults.Name = "grpDefaults";
-            this.grpDefaults.Size = new System.Drawing.Size(660, 190);
+            this.grpDefaults.Size = new System.Drawing.Size(660, 70);
             this.grpDefaults.TabIndex = 1;
             this.grpDefaults.TabStop = false;
-            this.grpDefaults.Text = "默认选项";
-            // 
-            // numPageSize
-            // 
-            this.numPageSize.Location = new System.Drawing.Point(374, 66);
-            this.numPageSize.Maximum = new decimal(new int[] { 500, 0, 0, 0});
-            this.numPageSize.Minimum = new decimal(new int[] { 10, 0, 0, 0});
-            this.numPageSize.Name = "numPageSize";
-            this.numPageSize.Size = new System.Drawing.Size(90, 24);
-            this.numPageSize.TabIndex = 8;
-            this.numPageSize.Value = new decimal(new int[] { 50, 0, 0, 0});
-            // 
-            // lblPageSize
-            // 
-            this.lblPageSize.AutoSize = true;
-            this.lblPageSize.Location = new System.Drawing.Point(274, 70);
-            this.lblPageSize.Name = "lblPageSize";
-            this.lblPageSize.Size = new System.Drawing.Size(72, 16);
-            this.lblPageSize.TabIndex = 7;
-            this.lblPageSize.Text = "每页条数：";
+            this.grpDefaults.Text = "默认选项（清晰度、音轨、转换格式、每页条数在主界面设置）";
             // 
             // numConcurrency
             // 
-            this.numConcurrency.Location = new System.Drawing.Point(132, 66);
+            this.numConcurrency.Location = new System.Drawing.Point(132, 26);
             this.numConcurrency.Maximum = new decimal(new int[] { 8, 0, 0, 0});
             this.numConcurrency.Minimum = new decimal(new int[] { 1, 0, 0, 0});
             this.numConcurrency.Name = "numConcurrency";
@@ -210,7 +190,7 @@ namespace KtvDownloader.Forms
             // lblConcurrency
             // 
             this.lblConcurrency.AutoSize = true;
-            this.lblConcurrency.Location = new System.Drawing.Point(16, 70);
+            this.lblConcurrency.Location = new System.Drawing.Point(16, 30);
             this.lblConcurrency.Name = "lblConcurrency";
             this.lblConcurrency.Size = new System.Drawing.Size(96, 16);
             this.lblConcurrency.TabIndex = 5;
@@ -220,7 +200,7 @@ namespace KtvDownloader.Forms
             // 
             this.cboPreviewDuration.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
             this.cboPreviewDuration.FormattingEnabled = true;
-            this.cboPreviewDuration.Location = new System.Drawing.Point(374, 106);
+            this.cboPreviewDuration.Location = new System.Drawing.Point(374, 26);
             this.cboPreviewDuration.Name = "cboPreviewDuration";
             this.cboPreviewDuration.Size = new System.Drawing.Size(180, 24);
             this.cboPreviewDuration.TabIndex = 10;
@@ -228,59 +208,143 @@ namespace KtvDownloader.Forms
             // lblPreviewDuration
             // 
             this.lblPreviewDuration.AutoSize = true;
-            this.lblPreviewDuration.Location = new System.Drawing.Point(274, 110);
+            this.lblPreviewDuration.Location = new System.Drawing.Point(274, 30);
             this.lblPreviewDuration.Name = "lblPreviewDuration";
             this.lblPreviewDuration.Size = new System.Drawing.Size(72, 16);
             this.lblPreviewDuration.TabIndex = 9;
             this.lblPreviewDuration.Text = "预览时长：";
             // 
-            // chkDefaultConvertMp4
+            // grpCleanup
             // 
-            this.chkDefaultConvertMp4.AutoSize = true;
-            this.chkDefaultConvertMp4.Checked = true;
-            this.chkDefaultConvertMp4.CheckState = System.Windows.Forms.CheckState.Checked;
-            this.chkDefaultConvertMp4.Location = new System.Drawing.Point(132, 108);
-            this.chkDefaultConvertMp4.Name = "chkDefaultConvertMp4";
-            this.chkDefaultConvertMp4.Size = new System.Drawing.Size(130, 20);
-            this.chkDefaultConvertMp4.TabIndex = 4;
-            this.chkDefaultConvertMp4.Text = "下载后转为 MP4";
-            this.chkDefaultConvertMp4.UseVisualStyleBackColor = true;
+            this.grpCleanup.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)
+            | System.Windows.Forms.AnchorStyles.Right)));
+            this.grpCleanup.Controls.Add(this.chkCleanAll);
+            this.grpCleanup.Controls.Add(this.chkCleanPreviewCache);
+            this.grpCleanup.Controls.Add(this.chkCleanLogs);
+            this.grpCleanup.Controls.Add(this.chkCleanTempFiles);
+            this.grpCleanup.Controls.Add(this.chkCleanExportOutput);
+            this.grpCleanup.Controls.Add(this.chkCleanClipConfigs);
+            this.grpCleanup.Controls.Add(this.chkCleanDownloads);
+            this.grpCleanup.Controls.Add(this.chkCleanFavorites);
+            this.grpCleanup.Controls.Add(this.chkCleanDatabase);
+            this.grpCleanup.Controls.Add(this.chkCleanSettings);
+            this.grpCleanup.Controls.Add(this.btnCleanup);
+            this.grpCleanup.Controls.Add(this.lblCleanupHint);
+            this.grpCleanup.Location = new System.Drawing.Point(12, 228);
+            this.grpCleanup.Name = "grpCleanup";
+            this.grpCleanup.Size = new System.Drawing.Size(660, 196);
+            this.grpCleanup.TabStop = false;
+            this.grpCleanup.Text = "清理（删除程序产生的文件）";
             // 
-            // cboDefaultVocal
+            // chkCleanAll
             // 
-            this.cboDefaultVocal.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-            this.cboDefaultVocal.FormattingEnabled = true;
-            this.cboDefaultVocal.Location = new System.Drawing.Point(374, 26);
-            this.cboDefaultVocal.Name = "cboDefaultVocal";
-            this.cboDefaultVocal.Size = new System.Drawing.Size(180, 24);
-            this.cboDefaultVocal.TabIndex = 3;
+            this.chkCleanAll.AutoSize = true;
+            this.chkCleanAll.Font = new System.Drawing.Font("Microsoft YaHei UI", 9F, System.Drawing.FontStyle.Bold);
+            this.chkCleanAll.Location = new System.Drawing.Point(16, 24);
+            this.chkCleanAll.Name = "chkCleanAll";
+            this.chkCleanAll.Text = "全选";
+            this.chkCleanAll.UseVisualStyleBackColor = true;
+            this.chkCleanAll.CheckedChanged += new System.EventHandler(this.OnCleanAllChanged);
             // 
-            // lblDefaultVocal
+            // chkCleanPreviewCache
             // 
-            this.lblDefaultVocal.AutoSize = true;
-            this.lblDefaultVocal.Location = new System.Drawing.Point(274, 30);
-            this.lblDefaultVocal.Name = "lblDefaultVocal";
-            this.lblDefaultVocal.Size = new System.Drawing.Size(72, 16);
-            this.lblDefaultVocal.TabIndex = 2;
-            this.lblDefaultVocal.Text = "音轨处理：";
+            this.chkCleanPreviewCache.AutoSize = true;
+            this.chkCleanPreviewCache.Location = new System.Drawing.Point(16, 52);
+            this.chkCleanPreviewCache.Name = "chkCleanPreviewCache";
+            this.chkCleanPreviewCache.Text = "-";
+            this.chkCleanPreviewCache.UseVisualStyleBackColor = true;
+            this.chkCleanPreviewCache.CheckedChanged += new System.EventHandler(this.OnCleanItemChanged);
             // 
-            // cboDefaultResolution
+            // chkCleanLogs
             // 
-            this.cboDefaultResolution.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-            this.cboDefaultResolution.FormattingEnabled = true;
-            this.cboDefaultResolution.Location = new System.Drawing.Point(132, 26);
-            this.cboDefaultResolution.Name = "cboDefaultResolution";
-            this.cboDefaultResolution.Size = new System.Drawing.Size(100, 24);
-            this.cboDefaultResolution.TabIndex = 1;
+            this.chkCleanLogs.AutoSize = true;
+            this.chkCleanLogs.Location = new System.Drawing.Point(228, 52);
+            this.chkCleanLogs.Name = "chkCleanLogs";
+            this.chkCleanLogs.Text = "-";
+            this.chkCleanLogs.UseVisualStyleBackColor = true;
+            this.chkCleanLogs.CheckedChanged += new System.EventHandler(this.OnCleanItemChanged);
             // 
-            // lblDefaultResolution
+            // chkCleanTempFiles
             // 
-            this.lblDefaultResolution.AutoSize = true;
-            this.lblDefaultResolution.Location = new System.Drawing.Point(16, 30);
-            this.lblDefaultResolution.Name = "lblDefaultResolution";
-            this.lblDefaultResolution.Size = new System.Drawing.Size(72, 16);
-            this.lblDefaultResolution.TabIndex = 0;
-            this.lblDefaultResolution.Text = "默认清晰度：";
+            this.chkCleanTempFiles.AutoSize = true;
+            this.chkCleanTempFiles.Location = new System.Drawing.Point(440, 52);
+            this.chkCleanTempFiles.Name = "chkCleanTempFiles";
+            this.chkCleanTempFiles.Text = "-";
+            this.chkCleanTempFiles.UseVisualStyleBackColor = true;
+            this.chkCleanTempFiles.CheckedChanged += new System.EventHandler(this.OnCleanItemChanged);
+            // 
+            // chkCleanExportOutput
+            // 
+            this.chkCleanExportOutput.AutoSize = true;
+            this.chkCleanExportOutput.Location = new System.Drawing.Point(16, 80);
+            this.chkCleanExportOutput.Name = "chkCleanExportOutput";
+            this.chkCleanExportOutput.Text = "-";
+            this.chkCleanExportOutput.UseVisualStyleBackColor = true;
+            this.chkCleanExportOutput.CheckedChanged += new System.EventHandler(this.OnCleanItemChanged);
+            // 
+            // chkCleanClipConfigs
+            // 
+            this.chkCleanClipConfigs.AutoSize = true;
+            this.chkCleanClipConfigs.Location = new System.Drawing.Point(228, 80);
+            this.chkCleanClipConfigs.Name = "chkCleanClipConfigs";
+            this.chkCleanClipConfigs.Text = "-";
+            this.chkCleanClipConfigs.UseVisualStyleBackColor = true;
+            this.chkCleanClipConfigs.CheckedChanged += new System.EventHandler(this.OnCleanItemChanged);
+            // 
+            // chkCleanDownloads
+            // 
+            this.chkCleanDownloads.AutoSize = true;
+            this.chkCleanDownloads.Location = new System.Drawing.Point(440, 80);
+            this.chkCleanDownloads.Name = "chkCleanDownloads";
+            this.chkCleanDownloads.Text = "-";
+            this.chkCleanDownloads.UseVisualStyleBackColor = true;
+            this.chkCleanDownloads.CheckedChanged += new System.EventHandler(this.OnCleanItemChanged);
+            // 
+            // chkCleanFavorites
+            // 
+            this.chkCleanFavorites.AutoSize = true;
+            this.chkCleanFavorites.Location = new System.Drawing.Point(16, 108);
+            this.chkCleanFavorites.Name = "chkCleanFavorites";
+            this.chkCleanFavorites.Text = "-";
+            this.chkCleanFavorites.UseVisualStyleBackColor = true;
+            this.chkCleanFavorites.CheckedChanged += new System.EventHandler(this.OnCleanItemChanged);
+            // 
+            // chkCleanDatabase
+            // 
+            this.chkCleanDatabase.AutoSize = true;
+            this.chkCleanDatabase.Location = new System.Drawing.Point(228, 108);
+            this.chkCleanDatabase.Name = "chkCleanDatabase";
+            this.chkCleanDatabase.Text = "-";
+            this.chkCleanDatabase.UseVisualStyleBackColor = true;
+            this.chkCleanDatabase.CheckedChanged += new System.EventHandler(this.OnCleanItemChanged);
+            // 
+            // chkCleanSettings
+            // 
+            this.chkCleanSettings.AutoSize = true;
+            this.chkCleanSettings.Location = new System.Drawing.Point(440, 108);
+            this.chkCleanSettings.Name = "chkCleanSettings";
+            this.chkCleanSettings.Text = "-";
+            this.chkCleanSettings.UseVisualStyleBackColor = true;
+            this.chkCleanSettings.CheckedChanged += new System.EventHandler(this.OnCleanItemChanged);
+            // 
+            // lblCleanupHint
+            // 
+            this.lblCleanupHint.ForeColor = System.Drawing.Color.Gray;
+            this.lblCleanupHint.Location = new System.Drawing.Point(16, 140);
+            this.lblCleanupHint.Name = "lblCleanupHint";
+            this.lblCleanupHint.Size = new System.Drawing.Size(500, 44);
+            this.lblCleanupHint.Text = "勾选要清理的项目。「曲库重置」后需重新下载曲库；「已下载的歌曲」会删除下载目录里的视频/音频。";
+            // 
+            // btnCleanup
+            // 
+            this.btnCleanup.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.btnCleanup.Enabled = false;
+            this.btnCleanup.Location = new System.Drawing.Point(542, 146);
+            this.btnCleanup.Name = "btnCleanup";
+            this.btnCleanup.Size = new System.Drawing.Size(104, 30);
+            this.btnCleanup.Text = "清理选中项";
+            this.btnCleanup.UseVisualStyleBackColor = true;
+            this.btnCleanup.Click += new System.EventHandler(this.OnCleanupClick);
             // 
             // panelButtons
             // 
@@ -288,7 +352,7 @@ namespace KtvDownloader.Forms
             | System.Windows.Forms.AnchorStyles.Right)));
             this.panelButtons.Controls.Add(this.btnCancel);
             this.panelButtons.Controls.Add(this.btnOk);
-            this.panelButtons.Location = new System.Drawing.Point(12, 348);
+            this.panelButtons.Location = new System.Drawing.Point(12, 432);
             this.panelButtons.Name = "panelButtons";
             this.panelButtons.Size = new System.Drawing.Size(660, 44);
             this.panelButtons.TabIndex = 2;
@@ -321,8 +385,9 @@ namespace KtvDownloader.Forms
             this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 16F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.CancelButton = this.btnCancel;
-            this.ClientSize = new System.Drawing.Size(684, 401);
+            this.ClientSize = new System.Drawing.Size(684, 485);
             this.Controls.Add(this.panelButtons);
+            this.Controls.Add(this.grpCleanup);
             this.Controls.Add(this.grpDefaults);
             this.Controls.Add(this.grpPaths);
             this.Font = new System.Drawing.Font("Microsoft YaHei UI", 9F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(134)));
@@ -337,8 +402,9 @@ namespace KtvDownloader.Forms
             this.grpPaths.PerformLayout();
             this.grpDefaults.ResumeLayout(false);
             this.grpDefaults.PerformLayout();
-            ((System.ComponentModel.ISupportInitialize)(this.numPageSize)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.numConcurrency)).EndInit();
+            this.grpCleanup.ResumeLayout(false);
+            this.grpCleanup.PerformLayout();
             this.panelButtons.ResumeLayout(false);
             this.ResumeLayout(false);
 
@@ -357,17 +423,23 @@ namespace KtvDownloader.Forms
         private System.Windows.Forms.TextBox txtDatabasePath;
         private System.Windows.Forms.Label lblDatabase;
         private System.Windows.Forms.GroupBox grpDefaults;
-        private System.Windows.Forms.NumericUpDown numPageSize;
-        private System.Windows.Forms.Label lblPageSize;
         private System.Windows.Forms.NumericUpDown numConcurrency;
         private System.Windows.Forms.Label lblConcurrency;
-        private System.Windows.Forms.CheckBox chkDefaultConvertMp4;
-        private System.Windows.Forms.ComboBox cboDefaultVocal;
-        private System.Windows.Forms.Label lblDefaultVocal;
-        private System.Windows.Forms.ComboBox cboDefaultResolution;
-        private System.Windows.Forms.Label lblDefaultResolution;
         private System.Windows.Forms.ComboBox cboPreviewDuration;
         private System.Windows.Forms.Label lblPreviewDuration;
+        private System.Windows.Forms.CheckBox chkCleanPreviewCache;
+        private System.Windows.Forms.CheckBox chkCleanLogs;
+        private System.Windows.Forms.CheckBox chkCleanTempFiles;
+        private System.Windows.Forms.CheckBox chkCleanExportOutput;
+        private System.Windows.Forms.CheckBox chkCleanClipConfigs;
+        private System.Windows.Forms.CheckBox chkCleanDownloads;
+        private System.Windows.Forms.CheckBox chkCleanFavorites;
+        private System.Windows.Forms.CheckBox chkCleanDatabase;
+        private System.Windows.Forms.CheckBox chkCleanSettings;
+        private System.Windows.Forms.GroupBox grpCleanup;
+        private System.Windows.Forms.CheckBox chkCleanAll;
+        private System.Windows.Forms.Button btnCleanup;
+        private System.Windows.Forms.Label lblCleanupHint;
         private System.Windows.Forms.Panel panelButtons;
         private System.Windows.Forms.Button btnCancel;
         private System.Windows.Forms.Button btnOk;

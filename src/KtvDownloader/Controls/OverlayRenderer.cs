@@ -75,6 +75,7 @@ namespace KtvDownloader.Controls
         /// <param name="timeSeconds">当前播放时刻，用于时间窗口过滤；设计画布传 -1 表示全部显示。</param>
         /// <param name="selected">当前选中的元素，会画上选中框；没有传 null。</param>
         /// <param name="showAll">true 时忽略时间窗口，把所有元素都画出来（编辑时用）。</param>
+        /// <param name="ignoreCompositionEnabled">true 时即使总开关关闭也绘制，用于编辑器预览。</param>
         public static void Render(
             Graphics graphics,
             OverlayComposition composition,
@@ -82,9 +83,10 @@ namespace KtvDownloader.Controls
             int videoHeight,
             double timeSeconds,
             OverlayElement selected,
-            bool showAll)
+            bool showAll,
+            bool ignoreCompositionEnabled = false)
         {
-            if (graphics == null || composition == null || !composition.Enabled) return;
+            if (graphics == null || composition == null || (!ignoreCompositionEnabled && !composition.Enabled)) return;
             if (videoWidth <= 0 || videoHeight <= 0) return;
 
             foreach (var element in composition.Elements)
@@ -93,11 +95,16 @@ namespace KtvDownloader.Controls
 
                 // 时间窗口：设计画布（showAll）和"未开始播放"时不过滤，
                 // 否则用户刚打开编辑器什么都看不见，以为功能坏了。
-                if (!showAll && !OverlayGeometry.IsVisibleAt(element, timeSeconds)) continue;
+                // 播放预览时按时段 / 间隔算出显示强度（渐显渐隐期间 0~1）。
+                var fade = showAll ? 1.0 : OverlayGeometry.VisibilityAlphaAt(element, timeSeconds);
+                if (fade <= 0.001) continue;
 
                 try
                 {
-                    if (element.Kind == OverlayElementKind.Image)
+                    _fadeRaw = fade;
+                    if (element.Kind == OverlayElementKind.Mask)
+                        RenderMask(graphics, element, videoWidth, videoHeight);
+                    else if (element.Kind == OverlayElementKind.Image)
                         RenderImage(graphics, element, videoWidth, videoHeight);
                     else
                         RenderText(graphics, element, videoWidth, videoHeight);
@@ -109,6 +116,42 @@ namespace KtvDownloader.Controls
                 {
                     // 单个元素画失败（图片被删、字体缺失）不该让整个预览黑掉。
                 }
+                finally
+                {
+                    _fadeRaw = 1.0;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 当前正在画的元素的渐显 / 渐隐系数（0~1），乘到它所有颜色的透明度上。
+        /// 每个线程一份：画布（UI 线程）和分层窗口各画各的，不会互相干扰。
+        /// </summary>
+        [ThreadStatic]
+        private static double _fadeRaw;
+
+        private static double CurrentFade
+        {
+            get { return _fadeRaw <= 0 || _fadeRaw > 1 ? 1.0 : _fadeRaw; }
+        }
+
+        /// <summary>按渐变系数调整颜色透明度。</summary>
+        private static Color Faded(Color color)
+        {
+            var f = CurrentFade;
+            return f >= 0.999 ? color : Color.FromArgb((int)Math.Round(color.A * f), color);
+        }
+
+        /// <summary>遮罩：纯色矩形 + 整体不透明度。</summary>
+        private static void RenderMask(Graphics graphics, OverlayElement element, int videoWidth, int videoHeight)
+        {
+            var rect = OverlayGeometry.ResolveMaskRect(element, videoWidth, videoHeight);
+            var color = ParseColor(element.MaskColor, Color.Black);
+            var alpha = (int)Math.Round(255 * Math.Max(0, Math.Min(1, element.Opacity * CurrentFade)));
+
+            using (var brush = new SolidBrush(Color.FromArgb(alpha, color)))
+            {
+                graphics.FillRectangle(brush, rect.X, rect.Y, rect.Width, rect.Height);
             }
         }
 
@@ -121,7 +164,8 @@ namespace KtvDownloader.Controls
 
             var target = new Rectangle(rect.X, rect.Y, rect.Width, rect.Height);
 
-            if (element.Opacity >= 0.999)
+            var opacity = element.Opacity * CurrentFade;
+            if (opacity >= 0.999)
             {
                 graphics.DrawImage(image, target);
                 return;
@@ -130,7 +174,7 @@ namespace KtvDownloader.Controls
             // 半透明：用 ColorMatrix 调 alpha 通道，比逐像素改快得多。
             using (var attributes = new ImageAttributes())
             {
-                var matrix = new ColorMatrix { Matrix33 = (float)element.Opacity };
+                var matrix = new ColorMatrix { Matrix33 = (float)opacity };
                 attributes.SetColorMatrix(matrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
                 graphics.DrawImage(image, target, 0, 0, image.Width, image.Height,
                     GraphicsUnit.Pixel, attributes);
@@ -183,7 +227,7 @@ namespace KtvDownloader.Controls
             var rect = OverlayGeometry.ResolveRect(
                 element.Anchor, element.MarginX, element.MarginY,
                 videoWidth, videoHeight,
-                (int)Math.Ceiling(blockWidth), (int)Math.Ceiling(blockHeight));
+                (int)Math.Ceiling((double)blockWidth), (int)Math.Ceiling((double)blockHeight));
 
             return new TextMetrics
             {
@@ -216,8 +260,8 @@ namespace KtvDownloader.Controls
                 var lineHeight = metrics.LineHeight;
                 var rect = metrics.Bounds;
 
-                var fill = ParseColor(element.FillColor, Color.DodgerBlue);
-                var border = ParseColor(element.BorderColor, Color.White);
+                var fill = Faded(ParseColor(element.FillColor, Color.DodgerBlue));
+                var border = Faded(ParseColor(element.BorderColor, Color.White));
 
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -248,7 +292,7 @@ namespace KtvDownloader.Controls
 
                     if (element.Shadow)
                     {
-                        using (var shadowBrush = new SolidBrush(Color.FromArgb((int)(ShadowOpacity * 255), 0, 0, 0)))
+                        using (var shadowBrush = new SolidBrush(Faded(Color.FromArgb((int)(ShadowOpacity * 255), 0, 0, 0))))
                         using (var shadowMatrix = new Matrix())
                         {
                             shadowMatrix.Translate(shadowOffset, shadowOffset);
@@ -295,6 +339,12 @@ namespace KtvDownloader.Controls
         {
             if (graphics == null || element == null || videoWidth <= 0 || videoHeight <= 0)
                 return Rectangle.Empty;
+
+            if (element.Kind == OverlayElementKind.Mask)
+            {
+                var mask = OverlayGeometry.ResolveMaskRect(element, videoWidth, videoHeight);
+                return new Rectangle(mask.X, mask.Y, mask.Width, mask.Height);
+            }
 
             if (element.Kind == OverlayElementKind.Image)
             {

@@ -158,24 +158,24 @@ namespace KtvDownloader.Tests
             Assert.AreEqual("30",
                 OverlayGeometry.BuildTextPositionExpression(OverlayAnchor.TopLeft, 20, 1080, true));
 
-            // 居中：必须交给 ffmpeg 用 main_w 和文本宽 w 算，
-            // 因为文字渲染后的实际宽度只有 libfreetype 知道。
-            Assert.AreEqual("(main_w-w)/2",
+            // 居中：必须交给 ffmpeg 用 main_w 和文本宽 text_w 算，
+            // 因为文字渲染后的实际宽度只有 libfreetype 知道（drawtext 里 w 是视频宽，text_w 才是文本宽）。
+            Assert.AreEqual("(main_w-text_w)/2",
                 OverlayGeometry.BuildTextPositionExpression(OverlayAnchor.TopCenter, 20, 1080, true));
-            Assert.AreEqual("(main_h-h)/2",
+            Assert.AreEqual("(main_h-text_h)/2",
                 OverlayGeometry.BuildTextPositionExpression(OverlayAnchor.Center, 20, 1080, false));
 
             // 靠右：main_w - 文本宽 - 边距。
-            Assert.AreEqual("main_w-w-30",
+            Assert.AreEqual("main_w-text_w-30",
                 OverlayGeometry.BuildTextPositionExpression(OverlayAnchor.TopRight, 20, 1080, true));
         }
 
         [TestMethod]
         public void 文本定位表达式_边距为零时不输出多余的减零()
         {
-            Assert.AreEqual("main_w-w",
+            Assert.AreEqual("main_w-text_w",
                 OverlayGeometry.BuildTextPositionExpression(OverlayAnchor.MiddleRight, 0, 720, true));
-            Assert.AreEqual("main_h-h",
+            Assert.AreEqual("main_h-text_h",
                 OverlayGeometry.BuildTextPositionExpression(OverlayAnchor.BottomCenter, 0, 720, false));
         }
 

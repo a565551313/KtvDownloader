@@ -60,6 +60,18 @@ namespace KtvDownloader.Services
         public List<string> Warnings { get; private set; }
 
         /// <summary>
+        /// 是否需要在滤镜主干前插入 scale+setsar=1，把非方形像素视频归一化到显示空间。
+        /// 源带 SAR（如 32:27）时为 true，避免成品里的文字/图片被横向拉伸。
+        /// </summary>
+        public bool NormalizeToSquarePixels { get; set; }
+
+        /// <summary>归一化目标宽（显示像素）。仅当 <see cref="NormalizeToSquarePixels"/> 为 true 时有效。</summary>
+        public int NormalizeWidth { get; set; }
+
+        /// <summary>归一化目标高（显示像素）。</summary>
+        public int NormalizeHeight { get; set; }
+
+        /// <summary>
         /// 滤镜图最终输出的流标签（形如 <c>v3</c>，不含方括号），调用方用它做 <c>-map</c>。
         /// <para>
         /// 由 <see cref="OverlayFilterBuilder.Build"/> 直接填好。别靠反查 FilterComplex 字符串去猜 ——
@@ -106,6 +118,13 @@ namespace KtvDownloader.Services
     /// </summary>
     public static class OverlayFilterBuilder
     {
+        /// <summary>
+        /// 遮罩 / 图片渐变的透明度级数。drawbox 的颜色和 overlay 都不能按时间写表达式，
+        /// 所以按透明度切成 N 档，每档一个节点、用 enable 只在对应时间段生效。10 档肉眼已经很平滑。
+        /// 文字用 drawtext 自带的 alpha 表达式，是连续的。
+        /// </summary>
+        private const int FadeSteps = 10;
+
         /// <summary>多行文本的行距（720p 基准像素）。ffmpeg 默认 0，多行会挤在一起。</summary>
         private const int LineSpacingAt720p = 6;
 
@@ -126,14 +145,26 @@ namespace KtvDownloader.Services
             OverlayComposition composition,
             int videoWidth,
             int videoHeight,
-            IOverlayAssetResolver assets)
+            IOverlayAssetResolver assets,
+            int sarWidth = 1,
+            int sarHeight = 1,
+            string frameFilter = null)
         {
             var plan = new OverlayRenderPlan();
+
+            // 非方形像素：记录归一化目标（显示尺寸），并在滤镜主干前插 scale+setsar=1。
+            // videoWidth/Height 此时应已是显示尺寸，SAR≠1 时把视频缩放到该尺寸并置方形像素。
+            if (sarWidth > 0 && sarHeight > 0 && sarWidth != sarHeight)
+            {
+                plan.NormalizeToSquarePixels = true;
+                plan.NormalizeWidth = videoWidth;
+                plan.NormalizeHeight = videoHeight;
+            }
 
             if (composition == null || !composition.Enabled || assets == null) return plan;
 
             var elements = composition.GetRenderableElements();
-            if (elements.Count == 0) return plan;
+            if (elements.Count == 0 && string.IsNullOrEmpty(frameFilter)) return plan;
 
             // ── 第一趟：给图片元素分配输入序号，算好尺寸与坐标，生成 scale 支链 ──
             //
@@ -184,7 +215,23 @@ namespace KtvDownloader.Services
                         .Append(FfmpegFilterText.Option("aa", element.Opacity));
                 }
 
-                branches.Append('[').Append(label).Append("];");
+                if (OverlayGeometry.BuildAlphaExpression(element) != null)
+                {
+                    // 渐变：复制成 N 份，每份不同透明度，主干里按时间轮流叠哪一份。
+                    branches.Append(",format=rgba,split=").Append(FadeSteps.ToString(CultureInfo.InvariantCulture));
+                    for (var s = 1; s <= FadeSteps; s++) branches.Append('[').Append(label).Append("s").Append(s.ToString(CultureInfo.InvariantCulture)).Append(']');
+                    branches.Append(';');
+                    for (var s = 1; s <= FadeSteps; s++)
+                    {
+                        branches.Append('[').Append(label).Append("s").Append(s.ToString(CultureInfo.InvariantCulture)).Append("]colorchannelmixer=")
+                                .Append(FfmpegFilterText.Option("aa", (double)s / FadeSteps))
+                                .Append('[').Append(label).Append("f").Append(s.ToString(CultureInfo.InvariantCulture)).Append("];");
+                    }
+                }
+                else
+                {
+                    branches.Append('[').Append(label).Append("];");
+                }
                 imageLabels[element] = label;
 
                 // 坐标是确定的（图片尺寸、视频尺寸都已知），在这里一次算完。
@@ -198,6 +245,28 @@ namespace KtvDownloader.Services
             var current = "0:v";     // 当前视频流标签（第一个节点直接引用主输入）
             var step = 0;
 
+            // 非方形像素（如 720x480 + SAR 32:27）必须先归一化到显示像素，
+            // 否则叠加内容在 coded 网格里画成方的，播放器按 SAR 横向放大后变成拉伸的。
+            // 归一化后所有 drawtext/overlay 坐标都在方形像素空间，成品不变形。
+            if (!string.IsNullOrEmpty(frameFilter))
+            {
+                // 改比例 / 改清晰度：先把画面变成导出尺寸（setsar=1 顺带处理了非方形像素），
+                // 之后所有叠加坐标都在导出画面上算 —— 和剪辑窗口的画布是同一个尺寸。
+                chain.Append("[0:v]").Append(frameFilter).Append("[vbase]");
+                current = "vbase";
+            }
+            else if (plan.NormalizeToSquarePixels && plan.NormalizeWidth > 0 && plan.NormalizeHeight > 0)
+            {
+                // 注意结尾不能带 ';'：下面的元素循环里 if (chain.Length>0) 会自动补分号，
+                // 这里再加就会出现 ";;" 空滤镜，ffmpeg 报 "No such filter: ''"。
+                chain.Append("[0:v]scale=")
+                     .Append(plan.NormalizeWidth.ToString(CultureInfo.InvariantCulture))
+                     .Append(':')
+                     .Append(plan.NormalizeHeight.ToString(CultureInfo.InvariantCulture))
+                     .Append(":flags=lanczos,setsar=1[vbase]");
+                current = "vbase";
+            }
+
             foreach (var element in elements)
             {
                 if (skipped.Contains(element)) continue;
@@ -205,14 +274,25 @@ namespace KtvDownloader.Services
                 var next = "v" + step.ToString(CultureInfo.InvariantCulture);
                 string node;
 
-                if (element.Kind == OverlayElementKind.Image)
+                if (element.Kind == OverlayElementKind.Mask)
+                {
+                    node = OverlayGeometry.BuildAlphaExpression(element) != null
+                        ? BuildSteppedNodes(current, next, element, (input, output, enable, level) =>
+                            BuildDrawboxNode(input, output, element, videoWidth, videoHeight, level, enable))
+                        : BuildDrawboxNode(current, next, element, videoWidth, videoHeight);
+                }
+                else if (element.Kind == OverlayElementKind.Image)
                 {
                     string label;
                     OverlayRect rect;
                     if (!imageLabels.TryGetValue(element, out label)) continue;
                     if (!imageRects.TryGetValue(element, out rect)) continue;
 
-                    node = BuildOverlayNode(current, label, next, rect, element);
+                    node = OverlayGeometry.BuildAlphaExpression(element) != null
+                        ? BuildSteppedNodes(current, next, element, (input, output, enable, level) =>
+                            BuildOverlayNode(input, label + "f" + ((int)Math.Round(level * FadeSteps)).ToString(CultureInfo.InvariantCulture),
+                                output, rect, element, enable))
+                        : BuildOverlayNode(current, label, next, rect, element);
                 }
                 else
                 {
@@ -227,10 +307,23 @@ namespace KtvDownloader.Services
                 step++;
             }
 
+            if (step == 0 && !string.IsNullOrEmpty(frameFilter))
+            {
+                // 没有元素但要改比例/清晰度：只输出画面变换节点，照样是一个有效的滤镜图。
+                plan.ImageInputs.Clear();
+                plan.TextFiles.Clear();
+                plan.FilterComplex = chain.ToString();
+                plan.OutputLabel = current;
+                plan.MarkNonEmpty();
+                return plan;
+            }
+
             if (step == 0)
             {
                 // 所有元素都被跳过了：清空图片输入，让调用方走普通转码路径。
                 // 否则会留下一堆 -i 却没有任何滤镜引用它们，ffmpeg 直接报错退出。
+                // 归一化节点也要清掉——它的输出标签 [vbase] 此时没人消费。
+                chain.Clear();
                 plan.ImageInputs.Clear();
                 plan.TextFiles.Clear();
                 return plan;
@@ -246,8 +339,91 @@ namespace KtvDownloader.Services
             return plan;
         }
 
+        /// <summary>遮罩 → drawbox（t=fill 实心填充，颜色@不透明度）。</summary>
+        private static string BuildDrawboxNode(
+            string inputLabel, string outputLabel, OverlayElement element, int videoWidth, int videoHeight,
+            double level = 1.0, string enableOverride = null)
+        {
+            var rect = OverlayGeometry.ResolveMaskRect(element, videoWidth, videoHeight);
+            var color = FfmpegFilterText.Color(element.MaskColor, "#000000") + "@" +
+                        (element.Opacity * level).ToString("0.###", CultureInfo.InvariantCulture);
+
+            var options = new List<string>
+            {
+                FfmpegFilterText.Option("x", rect.X),
+                FfmpegFilterText.Option("y", rect.Y),
+                FfmpegFilterText.Option("w", rect.Width),
+                FfmpegFilterText.Option("h", rect.Height),
+                FfmpegFilterText.Option("color", color),
+                "t=fill"
+            };
+
+            var enable = enableOverride ?? OverlayGeometry.BuildEnableExpression(element);
+            if (enable != null) options.Add(FfmpegFilterText.QuotedOption("enable", enable));
+
+            return "[" + inputLabel + "]drawbox=" + string.Join(":", options.ToArray()) + "[" + outputLabel + "]";
+        }
+
+        /// <summary>
+        /// 渐变：生成 N 个串起来的节点，第 i 个只在"透明度落在第 i 档"的时间里生效。
+        /// <paramref name="makeNode"/>(输入标签, 输出标签, enable 表达式, 这一档的透明度 0~1)。
+        /// </summary>
+        private static string BuildSteppedNodes(string inputLabel, string outputLabel, OverlayElement element,
+            Func<string, string, string, double, string> makeNode)
+        {
+            var alpha = OverlayGeometry.BuildAlphaExpression(element);
+            var baseEnable = OverlayGeometry.BuildEnableExpression(element);
+            var inv = CultureInfo.InvariantCulture;
+            var nodes = new List<string>();
+            var current = inputLabel;
+
+            for (var s = 1; s <= FadeSteps; s++)
+            {
+                var lo = (s - 1) / (double)FadeSteps;
+                var hi = s / (double)FadeSteps;
+                var level = string.Format(inv, "gt({0},{1:0.###})*lte({0},{2:0.###})", alpha, lo, s == FadeSteps ? 1.0001 : hi);
+                var enable = baseEnable == null ? level : "(" + baseEnable + ")*" + level;
+                var output = s == FadeSteps ? outputLabel : outputLabel + "_" + s.ToString(inv);
+                nodes.Add(makeNode(current, output, enable, hi));
+                current = output;
+            }
+
+            return string.Join(";", nodes.ToArray());
+        }
+
+        /// <summary>
+        /// 生成"源画面 → 导出画面"的滤镜（缩放 + 加黑边或裁切 + setsar=1）。画面不变时返回 null。
+        /// </summary>
+        /// <param name="displayWidth">源显示宽（已按 SAR 换算）。</param>
+        /// <param name="displayHeight">源显示高。</param>
+        public static string BuildFrameFilter(OverlayComposition composition, int displayWidth, int displayHeight,
+            out int outputWidth, out int outputHeight)
+        {
+            outputWidth = displayWidth;
+            outputHeight = displayHeight;
+            if (composition == null || displayWidth <= 0 || displayHeight <= 0) return null;
+
+            composition.ResolveOutputSize(displayWidth, displayHeight, out outputWidth, out outputHeight);
+            if (!composition.ChangesFrame(displayWidth, displayHeight)) return null;
+
+            var w = outputWidth.ToString(CultureInfo.InvariantCulture);
+            var h = outputHeight.ToString(CultureInfo.InvariantCulture);
+
+            if (composition.Fit == OutputFit.Crop)
+            {
+                // 等比放大到能盖满目标，再居中裁掉多余部分。
+                return "scale=" + w + ":" + h + ":force_original_aspect_ratio=increase:flags=lanczos," +
+                       "crop=" + w + ":" + h + ",setsar=1";
+            }
+
+            // 等比缩小到能放进目标，再居中补黑边。
+            return "scale=" + w + ":" + h + ":force_original_aspect_ratio=decrease:flags=lanczos," +
+                   "pad=" + w + ":" + h + ":(ow-iw)/2:(oh-ih)/2:color=black,setsar=1";
+        }
+
         private static string BuildOverlayNode(
-            string inputLabel, string overlayLabel, string outputLabel, OverlayRect rect, OverlayElement element)
+            string inputLabel, string overlayLabel, string outputLabel, OverlayRect rect, OverlayElement element,
+            string enableOverride = null)
         {
             var builder = new StringBuilder();
 
@@ -257,11 +433,14 @@ namespace KtvDownloader.Services
                    .Append(FfmpegFilterText.Option("x", rect.X))
                    .Append(':').Append(FfmpegFilterText.Option("y", rect.Y));
 
-            // eof_action=pass：图片输入只有一帧，overlay 默认 repeatlast=1 会把它一直保持到最后，
-            // 这正是我们要的（水印全程在）。显式写 eof_action=pass 是为了防止某些构建的默认值不同。
-            builder.Append(":eof_action=pass");
+            // 图片输入只有一帧，必须让 overlay 重复最后一帧，水印才会全程显示。
+            // 注意：eof_action=pass 的语义是「副输入结束后透传主输入、不再叠加」，
+            // 并且 ffmpeg framesync 会强制 repeatlast=0 —— 结果是水印只显示一帧就消失。
+            // 因此全程水印用 repeat（等价于 overlay 默认的 repeatlast=1）；
+            // 有时间窗口的元素靠下面的 enable 表达式控制，不需要动 eof_action。
+            builder.Append(":eof_action=repeat");
 
-            var enable = OverlayGeometry.BuildEnableExpression(element);
+            var enable = enableOverride ?? OverlayGeometry.BuildEnableExpression(element);
             if (enable != null)
             {
                 // ⚠️ 单引号不能省：between(t,0,5) 里的逗号会被 filtergraph 当成滤镜分隔符。
@@ -291,16 +470,13 @@ namespace KtvDownloader.Services
             if (!string.IsNullOrEmpty(warning) && !plan.Warnings.Contains(warning))
                 plan.Warnings.Add(warning);
 
-            // 文本落到临时文件里，drawtext 用 textfile= 读。
-            // ⚠️ expansion=none 必须加：否则文本里的 %{...} 会被当成变量展开，
-            //    用户写一句 "进度 %{n}" 就会渲染出乱七八糟的数字。
-            var textFile = assets.AllocateTextFilePath();
-            plan.TextFiles.Add(new OverlayTextFile
-            {
-                Path = textFile,
-                Content = NormalizeNewLines(element.Text)
-            });
-
+            // 文本内联进 text= 参数（不再用 textfile=）：
+            // 实测本机 ffmpeg 4.2.2 构建有缺陷——单独给 textfile= 会报
+            // "Both text and text file provided. Please provide only one"，
+            // 导致所有文字叠加试烧必失败。改用 text= 内联，
+            // QuoteFilterValue 用单引号包裹并正确转义单引号/冒号/逗号等所有特殊字符，
+            // expansion=none 关掉 %{...} 变量展开。
+            // 临时文件机制（AllocateTextFilePath）保留备用，当前 drawtext 不使用。
             var fontSize = OverlayGeometry.ScaleForVideo(element.FontSizePx, videoHeight);
 
             var builder = new StringBuilder();
@@ -310,7 +486,7 @@ namespace KtvDownloader.Services
             var options = new List<string>
             {
                 FfmpegFilterText.QuotedOption("fontfile", FfmpegFilterText.ToFilterPath(fontFile)),
-                FfmpegFilterText.QuotedOption("textfile", FfmpegFilterText.ToFilterPath(textFile)),
+                FfmpegFilterText.QuotedOption("text", NormalizeNewLines(element.Text)),
                 "expansion=none",
                 FfmpegFilterText.Option("fontsize", fontSize),
                 FfmpegFilterText.Option("fontcolor", FfmpegFilterText.Color(element.FillColor))
@@ -349,6 +525,11 @@ namespace KtvDownloader.Services
             var enable = OverlayGeometry.BuildEnableExpression(element);
             if (enable != null)
                 options.Add(FfmpegFilterText.QuotedOption("enable", enable));
+
+            // 渐显 / 渐隐：drawtext 的 alpha 支持时间表达式，文字是连续渐变的。
+            var alpha = OverlayGeometry.BuildAlphaExpression(element);
+            if (alpha != null)
+                options.Add(FfmpegFilterText.QuotedOption("alpha", alpha));
 
             builder.Append(string.Join(":", options.ToArray()));
             builder.Append('[').Append(outputLabel).Append(']');

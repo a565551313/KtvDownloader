@@ -35,14 +35,12 @@ namespace KtvDownloader.Forms
             this.toolStripSeparatorFile = new System.Windows.Forms.ToolStripSeparator();
             this.menuItemExit = new System.Windows.Forms.ToolStripMenuItem();
             this.menuLibrary = new System.Windows.Forms.ToolStripMenuItem();
-            this.menuItemUpdateDatabase = new System.Windows.Forms.ToolStripMenuItem();
             this.menuItemCheckUpdate = new System.Windows.Forms.ToolStripMenuItem();
+            this.menuItemUpdateDatabase = new System.Windows.Forms.ToolStripMenuItem();
             this.toolStripSeparatorLibrary = new System.Windows.Forms.ToolStripSeparator();
             this.menuItemPlaylists = new System.Windows.Forms.ToolStripMenuItem();
             this.menuHelp = new System.Windows.Forms.ToolStripMenuItem();
             this.menuItemAbout = new System.Windows.Forms.ToolStripMenuItem();
-            this.browseToolBar = new KtvDownloader.Controls.BrowseToolBar();
-            this.paginationBar = new KtvDownloader.Controls.PaginationBar();
             this.panelSearch = new System.Windows.Forms.Panel();
             this.btnSearch = new System.Windows.Forms.Button();
             this.cboLanguage = new System.Windows.Forms.ComboBox();
@@ -53,34 +51,39 @@ namespace KtvDownloader.Forms
             this.splitMain = new System.Windows.Forms.SplitContainer();
             this.grpResults = new System.Windows.Forms.GroupBox();
             this.lvResults = new System.Windows.Forms.ListView();
-            this.colIndex = new System.Windows.Forms.ColumnHeader();
-            this.colName = new System.Windows.Forms.ColumnHeader();
-            this.colSinger = new System.Windows.Forms.ColumnHeader();
-            this.colLanguage = new System.Windows.Forms.ColumnHeader();
-            this.colMusicNo = new System.Windows.Forms.ColumnHeader();
-            this.colHot = new System.Windows.Forms.ColumnHeader();
+            this.colIndex = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.colName = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.colSinger = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.colLanguage = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.colMusicNo = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.colHot = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.paginationBar = new KtvDownloader.Controls.PaginationBar();
             this.lblPrefetchStatus = new System.Windows.Forms.Label();
-            this.lblResultSummary = new System.Windows.Forms.Label();
+            this.btnPreview = new System.Windows.Forms.Button();
+            this.btnRemove = new System.Windows.Forms.Button();
+            this.btnAdd = new System.Windows.Forms.Button();
             this.grpQueue = new System.Windows.Forms.GroupBox();
             this.lvQueue = new System.Windows.Forms.ListView();
-            this.colQueueName = new System.Windows.Forms.ColumnHeader();
-            this.colQueueState = new System.Windows.Forms.ColumnHeader();
-            this.colQueueProgress = new System.Windows.Forms.ColumnHeader();
+            this.colQueueName = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.colQueueState = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.colQueueProgress = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
             this.panelQueueFooter = new System.Windows.Forms.Panel();
             this.btnCancelAll = new System.Windows.Forms.Button();
             this.btnClearFinished = new System.Windows.Forms.Button();
+            this.lblResultSummary = new System.Windows.Forms.Label();
             this.panelAction = new System.Windows.Forms.Panel();
+            this.cboConvert = new System.Windows.Forms.ComboBox();
             this.cboVocal = new System.Windows.Forms.ComboBox();
             this.lblVocal = new System.Windows.Forms.Label();
             this.cboResolution = new System.Windows.Forms.ComboBox();
             this.lblResolution = new System.Windows.Forms.Label();
             this.chkConvertMp4 = new System.Windows.Forms.CheckBox();
-            this.btnPreview = new System.Windows.Forms.Button();
             this.btnDownloadSelected = new System.Windows.Forms.Button();
             this.statusStrip = new System.Windows.Forms.StatusStrip();
             this.statusLabel = new System.Windows.Forms.ToolStripStatusLabel();
             this.statusSpring = new System.Windows.Forms.ToolStripStatusLabel();
             this.statusProgress = new System.Windows.Forms.ToolStripProgressBar();
+            this.browseToolBar = new KtvDownloader.Controls.BrowseToolBar();
             this.menuStrip.SuspendLayout();
             this.panelSearch.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.splitMain)).BeginInit();
@@ -117,6 +120,33 @@ namespace KtvDownloader.Forms
             this.menuFile.Size = new System.Drawing.Size(44, 21);
             this.menuFile.Text = "文件";
             // 
+            // menuItemSettings
+            // 
+            this.menuItemSettings.Name = "menuItemSettings";
+            this.menuItemSettings.ShortcutKeys = ((System.Windows.Forms.Keys)((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.O)));
+            this.menuItemSettings.Size = new System.Drawing.Size(156, 22);
+            this.menuItemSettings.Text = "设置...";
+            this.menuItemSettings.Click += new System.EventHandler(this.OnSettingsClick);
+            // 
+            // menuItemOpenOutput
+            // 
+            this.menuItemOpenOutput.Name = "menuItemOpenOutput";
+            this.menuItemOpenOutput.Size = new System.Drawing.Size(156, 22);
+            this.menuItemOpenOutput.Text = "打开下载目录";
+            this.menuItemOpenOutput.Click += new System.EventHandler(this.OnOpenOutputClick);
+            // 
+            // toolStripSeparatorFile
+            // 
+            this.toolStripSeparatorFile.Name = "toolStripSeparatorFile";
+            this.toolStripSeparatorFile.Size = new System.Drawing.Size(153, 6);
+            // 
+            // menuItemExit
+            // 
+            this.menuItemExit.Name = "menuItemExit";
+            this.menuItemExit.Size = new System.Drawing.Size(156, 22);
+            this.menuItemExit.Text = "退出";
+            this.menuItemExit.Click += new System.EventHandler(this.OnExitClick);
+            // 
             // menuLibrary
             // 
             this.menuLibrary.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] {
@@ -131,55 +161,28 @@ namespace KtvDownloader.Forms
             // menuItemCheckUpdate
             // 
             this.menuItemCheckUpdate.Name = "menuItemCheckUpdate";
-            this.menuItemCheckUpdate.Size = new System.Drawing.Size(180, 22);
+            this.menuItemCheckUpdate.Size = new System.Drawing.Size(145, 22);
             this.menuItemCheckUpdate.Text = "检查更新";
             this.menuItemCheckUpdate.Click += new System.EventHandler(this.OnCheckUpdateClick);
             // 
             // menuItemUpdateDatabase
             // 
             this.menuItemUpdateDatabase.Name = "menuItemUpdateDatabase";
-            this.menuItemUpdateDatabase.Size = new System.Drawing.Size(180, 22);
+            this.menuItemUpdateDatabase.Size = new System.Drawing.Size(145, 22);
             this.menuItemUpdateDatabase.Text = "更新曲库...";
             this.menuItemUpdateDatabase.Click += new System.EventHandler(this.OnUpdateDatabaseClick);
             // 
             // toolStripSeparatorLibrary
             // 
             this.toolStripSeparatorLibrary.Name = "toolStripSeparatorLibrary";
-            this.toolStripSeparatorLibrary.Size = new System.Drawing.Size(177, 6);
+            this.toolStripSeparatorLibrary.Size = new System.Drawing.Size(142, 6);
             // 
             // menuItemPlaylists
             // 
             this.menuItemPlaylists.Name = "menuItemPlaylists";
-            this.menuItemPlaylists.Size = new System.Drawing.Size(180, 22);
+            this.menuItemPlaylists.Size = new System.Drawing.Size(145, 22);
             this.menuItemPlaylists.Text = "歌单与榜单...";
             this.menuItemPlaylists.Click += new System.EventHandler(this.OnPlaylistsClick);
-            // 
-            // menuItemSettings
-            // 
-            this.menuItemSettings.Name = "menuItemSettings";
-            this.menuItemSettings.ShortcutKeys = ((System.Windows.Forms.Keys)((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.O)));
-            this.menuItemSettings.Size = new System.Drawing.Size(180, 22);
-            this.menuItemSettings.Text = "设置...";
-            this.menuItemSettings.Click += new System.EventHandler(this.OnSettingsClick);
-            // 
-            // menuItemOpenOutput
-            // 
-            this.menuItemOpenOutput.Name = "menuItemOpenOutput";
-            this.menuItemOpenOutput.Size = new System.Drawing.Size(180, 22);
-            this.menuItemOpenOutput.Text = "打开下载目录";
-            this.menuItemOpenOutput.Click += new System.EventHandler(this.OnOpenOutputClick);
-            // 
-            // toolStripSeparatorFile
-            // 
-            this.toolStripSeparatorFile.Name = "toolStripSeparatorFile";
-            this.toolStripSeparatorFile.Size = new System.Drawing.Size(177, 6);
-            // 
-            // menuItemExit
-            // 
-            this.menuItemExit.Name = "menuItemExit";
-            this.menuItemExit.Size = new System.Drawing.Size(180, 22);
-            this.menuItemExit.Text = "退出";
-            this.menuItemExit.Click += new System.EventHandler(this.OnExitClick);
             // 
             // menuHelp
             // 
@@ -192,19 +195,9 @@ namespace KtvDownloader.Forms
             // menuItemAbout
             // 
             this.menuItemAbout.Name = "menuItemAbout";
-            this.menuItemAbout.Size = new System.Drawing.Size(180, 22);
+            this.menuItemAbout.Size = new System.Drawing.Size(100, 22);
             this.menuItemAbout.Text = "关于";
             this.menuItemAbout.Click += new System.EventHandler(this.OnAboutClick);
-            // 
-            // browseToolBar
-            // 
-            this.browseToolBar.Dock = System.Windows.Forms.DockStyle.Top;
-            this.browseToolBar.GripStyle = System.Windows.Forms.ToolStripGripStyle.Hidden;
-            this.browseToolBar.Location = new System.Drawing.Point(0, 25);
-            this.browseToolBar.Name = "browseToolBar";
-            this.browseToolBar.Padding = new System.Windows.Forms.Padding(6, 4, 6, 4);
-            this.browseToolBar.Size = new System.Drawing.Size(1184, 68);
-            this.browseToolBar.TabIndex = 5;
             // 
             // panelSearch
             // 
@@ -215,7 +208,7 @@ namespace KtvDownloader.Forms
             this.panelSearch.Controls.Add(this.txtKeyword);
             this.panelSearch.Controls.Add(this.lblKeyword);
             this.panelSearch.Dock = System.Windows.Forms.DockStyle.Top;
-            this.panelSearch.Location = new System.Drawing.Point(0, 93);
+            this.panelSearch.Location = new System.Drawing.Point(0, 94);
             this.panelSearch.Name = "panelSearch";
             this.panelSearch.Padding = new System.Windows.Forms.Padding(8, 6, 8, 6);
             this.panelSearch.Size = new System.Drawing.Size(1184, 44);
@@ -224,7 +217,7 @@ namespace KtvDownloader.Forms
             // btnSearch
             // 
             this.btnSearch.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.btnSearch.Location = new System.Drawing.Point(1088, 8);
+            this.btnSearch.Location = new System.Drawing.Point(632, 8);
             this.btnSearch.Name = "btnSearch";
             this.btnSearch.Size = new System.Drawing.Size(88, 26);
             this.btnSearch.TabIndex = 5;
@@ -237,18 +230,18 @@ namespace KtvDownloader.Forms
             this.cboLanguage.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
             this.cboLanguage.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
             this.cboLanguage.FormattingEnabled = true;
-            this.cboLanguage.Location = new System.Drawing.Point(940, 9);
+            this.cboLanguage.Location = new System.Drawing.Point(484, 9);
             this.cboLanguage.Name = "cboLanguage";
-            this.cboLanguage.Size = new System.Drawing.Size(130, 24);
+            this.cboLanguage.Size = new System.Drawing.Size(130, 25);
             this.cboLanguage.TabIndex = 4;
             // 
             // lblLanguage
             // 
             this.lblLanguage.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
             this.lblLanguage.AutoSize = true;
-            this.lblLanguage.Location = new System.Drawing.Point(894, 13);
+            this.lblLanguage.Location = new System.Drawing.Point(438, 13);
             this.lblLanguage.Name = "lblLanguage";
-            this.lblLanguage.Size = new System.Drawing.Size(40, 16);
+            this.lblLanguage.Size = new System.Drawing.Size(44, 17);
             this.lblLanguage.TabIndex = 3;
             this.lblLanguage.Text = "语种：";
             // 
@@ -258,16 +251,16 @@ namespace KtvDownloader.Forms
             this.cboSearchType.FormattingEnabled = true;
             this.cboSearchType.Location = new System.Drawing.Point(72, 9);
             this.cboSearchType.Name = "cboSearchType";
-            this.cboSearchType.Size = new System.Drawing.Size(110, 24);
+            this.cboSearchType.Size = new System.Drawing.Size(110, 25);
             this.cboSearchType.TabIndex = 2;
             // 
             // txtKeyword
             // 
-            this.txtKeyword.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)
+            this.txtKeyword.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
             | System.Windows.Forms.AnchorStyles.Right)));
             this.txtKeyword.Location = new System.Drawing.Point(188, 9);
             this.txtKeyword.Name = "txtKeyword";
-            this.txtKeyword.Size = new System.Drawing.Size(700, 24);
+            this.txtKeyword.Size = new System.Drawing.Size(232, 23);
             this.txtKeyword.TabIndex = 1;
             this.txtKeyword.KeyDown += new System.Windows.Forms.KeyEventHandler(this.OnKeywordKeyDown);
             // 
@@ -276,14 +269,14 @@ namespace KtvDownloader.Forms
             this.lblKeyword.AutoSize = true;
             this.lblKeyword.Location = new System.Drawing.Point(11, 13);
             this.lblKeyword.Name = "lblKeyword";
-            this.lblKeyword.Size = new System.Drawing.Size(56, 16);
+            this.lblKeyword.Size = new System.Drawing.Size(44, 17);
             this.lblKeyword.TabIndex = 0;
             this.lblKeyword.Text = "搜索：";
             // 
             // splitMain
             // 
             this.splitMain.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.splitMain.Location = new System.Drawing.Point(0, 137);
+            this.splitMain.Location = new System.Drawing.Point(0, 138);
             this.splitMain.Name = "splitMain";
             // 
             // splitMain.Panel1
@@ -293,9 +286,12 @@ namespace KtvDownloader.Forms
             // 
             // splitMain.Panel2
             // 
+            this.splitMain.Panel2.Controls.Add(this.btnPreview);
+            this.splitMain.Panel2.Controls.Add(this.btnRemove);
+            this.splitMain.Panel2.Controls.Add(this.btnAdd);
             this.splitMain.Panel2.Controls.Add(this.grpQueue);
             this.splitMain.Panel2MinSize = 280;
-            this.splitMain.Size = new System.Drawing.Size(1184, 484);
+            this.splitMain.Size = new System.Drawing.Size(1184, 483);
             this.splitMain.SplitterDistance = 720;
             this.splitMain.TabIndex = 2;
             // 
@@ -304,7 +300,6 @@ namespace KtvDownloader.Forms
             this.grpResults.Controls.Add(this.lvResults);
             this.grpResults.Controls.Add(this.paginationBar);
             this.grpResults.Controls.Add(this.lblPrefetchStatus);
-            this.grpResults.Dock = System.Windows.Forms.DockStyle.Fill;
             this.grpResults.Location = new System.Drawing.Point(0, 0);
             this.grpResults.Name = "grpResults";
             this.grpResults.Padding = new System.Windows.Forms.Padding(6);
@@ -326,47 +321,61 @@ namespace KtvDownloader.Forms
             this.lvResults.FullRowSelect = true;
             this.lvResults.GridLines = true;
             this.lvResults.HideSelection = false;
-            this.lvResults.Location = new System.Drawing.Point(6, 20);
+            this.lvResults.Location = new System.Drawing.Point(6, 22);
             this.lvResults.Name = "lvResults";
-            this.lvResults.Size = new System.Drawing.Size(708, 494);
+            this.lvResults.Size = new System.Drawing.Size(708, 488);
             this.lvResults.TabIndex = 0;
             this.lvResults.UseCompatibleStateImageBehavior = false;
             this.lvResults.View = System.Windows.Forms.View.Details;
+            this.lvResults.SelectedIndexChanged += new System.EventHandler(this.OnResultSelectionChanged);
             this.lvResults.DoubleClick += new System.EventHandler(this.OnResultDoubleClick);
             this.lvResults.KeyDown += new System.Windows.Forms.KeyEventHandler(this.OnResultKeyDown);
             this.lvResults.MouseUp += new System.Windows.Forms.MouseEventHandler(this.OnResultMouseUp);
-            this.lvResults.SelectedIndexChanged += new System.EventHandler(this.OnResultSelectionChanged);
             // 
             // colIndex
             // 
-            this.colIndex.Text = "#";
-            this.colIndex.Width = 40;
+            this.colIndex.Text = "序号";
+            this.colIndex.Width = 50;
             // 
             // colName
             // 
             this.colName.Text = "歌名";
-            this.colName.Width = 260;
+            this.colName.TextAlign = System.Windows.Forms.HorizontalAlignment.Center;
+            this.colName.Width = 200;
             // 
             // colSinger
             // 
             this.colSinger.Text = "歌手";
-            this.colSinger.Width = 160;
+            this.colSinger.TextAlign = System.Windows.Forms.HorizontalAlignment.Center;
+            this.colSinger.Width = 100;
             // 
             // colLanguage
             // 
             this.colLanguage.Text = "语种";
+            this.colLanguage.TextAlign = System.Windows.Forms.HorizontalAlignment.Center;
             this.colLanguage.Width = 70;
             // 
             // colMusicNo
             // 
             this.colMusicNo.Text = "歌号";
+            this.colMusicNo.TextAlign = System.Windows.Forms.HorizontalAlignment.Center;
             this.colMusicNo.Width = 90;
             // 
             // colHot
             // 
             this.colHot.Text = "热度";
-            this.colHot.TextAlign = System.Windows.Forms.HorizontalAlignment.Right;
+            this.colHot.TextAlign = System.Windows.Forms.HorizontalAlignment.Center;
             this.colHot.Width = 70;
+            // 
+            // paginationBar
+            // 
+            this.paginationBar.BackColor = System.Drawing.SystemColors.Control;
+            this.paginationBar.Dock = System.Windows.Forms.DockStyle.Bottom;
+            this.paginationBar.Location = new System.Drawing.Point(6, 510);
+            this.paginationBar.Name = "paginationBar";
+            this.paginationBar.Padding = new System.Windows.Forms.Padding(6, 4, 6, 4);
+            this.paginationBar.Size = new System.Drawing.Size(708, 36);
+            this.paginationBar.TabIndex = 2;
             // 
             // lblPrefetchStatus
             // 
@@ -375,27 +384,47 @@ namespace KtvDownloader.Forms
             this.lblPrefetchStatus.ForeColor = System.Drawing.Color.Gray;
             this.lblPrefetchStatus.Location = new System.Drawing.Point(0, 0);
             this.lblPrefetchStatus.Name = "lblPrefetchStatus";
-            this.lblPrefetchStatus.Size = new System.Drawing.Size(0, 16);
+            this.lblPrefetchStatus.Size = new System.Drawing.Size(0, 17);
             this.lblPrefetchStatus.TabIndex = 3;
             this.lblPrefetchStatus.Visible = false;
             // 
-            // paginationBar
+            // btnPreview
             // 
-            this.paginationBar.Dock = System.Windows.Forms.DockStyle.Bottom;
-            this.paginationBar.Location = new System.Drawing.Point(6, 510);
-            this.paginationBar.Name = "paginationBar";
-            this.paginationBar.Size = new System.Drawing.Size(708, 36);
-            this.paginationBar.TabIndex = 2;
+            this.btnPreview.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.btnPreview.Location = new System.Drawing.Point(3, 157);
+            this.btnPreview.Name = "btnPreview";
+            this.btnPreview.Size = new System.Drawing.Size(75, 28);
+            this.btnPreview.TabIndex = 6;
+            this.btnPreview.Text = "预览";
+            this.btnPreview.UseVisualStyleBackColor = true;
+            this.btnPreview.Click += new System.EventHandler(this.OnPreviewClick);
+            // 
+            // btnRemove
+            // 
+            this.btnRemove.Location = new System.Drawing.Point(2, 103);
+            this.btnRemove.Name = "btnRemove";
+            this.btnRemove.Size = new System.Drawing.Size(75, 28);
+            this.btnRemove.TabIndex = 2;
+            this.btnRemove.Text = "<<移除";
+            this.btnRemove.UseVisualStyleBackColor = true;
+            // 
+            // btnAdd
+            // 
+            this.btnAdd.Location = new System.Drawing.Point(3, 69);
+            this.btnAdd.Name = "btnAdd";
+            this.btnAdd.Size = new System.Drawing.Size(75, 28);
+            this.btnAdd.TabIndex = 1;
+            this.btnAdd.Text = "添加>>";
+            this.btnAdd.UseVisualStyleBackColor = true;
             // 
             // grpQueue
             // 
             this.grpQueue.Controls.Add(this.lvQueue);
             this.grpQueue.Controls.Add(this.panelQueueFooter);
-            this.grpQueue.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.grpQueue.Location = new System.Drawing.Point(0, 0);
+            this.grpQueue.Location = new System.Drawing.Point(77, 0);
             this.grpQueue.Name = "grpQueue";
             this.grpQueue.Padding = new System.Windows.Forms.Padding(6);
-            this.grpQueue.Size = new System.Drawing.Size(460, 552);
+            this.grpQueue.Size = new System.Drawing.Size(380, 483);
             this.grpQueue.TabIndex = 0;
             this.grpQueue.TabStop = false;
             this.grpQueue.Text = "下载队列";
@@ -410,9 +439,9 @@ namespace KtvDownloader.Forms
             this.lvQueue.FullRowSelect = true;
             this.lvQueue.GridLines = true;
             this.lvQueue.HideSelection = false;
-            this.lvQueue.Location = new System.Drawing.Point(6, 20);
+            this.lvQueue.Location = new System.Drawing.Point(6, 22);
             this.lvQueue.Name = "lvQueue";
-            this.lvQueue.Size = new System.Drawing.Size(448, 494);
+            this.lvQueue.Size = new System.Drawing.Size(368, 423);
             this.lvQueue.TabIndex = 0;
             this.lvQueue.UseCompatibleStateImageBehavior = false;
             this.lvQueue.View = System.Windows.Forms.View.Details;
@@ -422,17 +451,18 @@ namespace KtvDownloader.Forms
             // colQueueName
             // 
             this.colQueueName.Text = "歌曲";
-            this.colQueueName.Width = 200;
+            this.colQueueName.Width = 150;
             // 
             // colQueueState
             // 
             this.colQueueState.Text = "状态";
-            this.colQueueState.Width = 130;
+            this.colQueueState.TextAlign = System.Windows.Forms.HorizontalAlignment.Center;
+            this.colQueueState.Width = 100;
             // 
             // colQueueProgress
             // 
             this.colQueueProgress.Text = "进度";
-            this.colQueueProgress.TextAlign = System.Windows.Forms.HorizontalAlignment.Right;
+            this.colQueueProgress.TextAlign = System.Windows.Forms.HorizontalAlignment.Center;
             this.colQueueProgress.Width = 80;
             // 
             // panelQueueFooter
@@ -440,15 +470,15 @@ namespace KtvDownloader.Forms
             this.panelQueueFooter.Controls.Add(this.btnCancelAll);
             this.panelQueueFooter.Controls.Add(this.btnClearFinished);
             this.panelQueueFooter.Dock = System.Windows.Forms.DockStyle.Bottom;
-            this.panelQueueFooter.Location = new System.Drawing.Point(6, 514);
+            this.panelQueueFooter.Location = new System.Drawing.Point(6, 445);
             this.panelQueueFooter.Name = "panelQueueFooter";
-            this.panelQueueFooter.Size = new System.Drawing.Size(448, 32);
+            this.panelQueueFooter.Size = new System.Drawing.Size(368, 32);
             this.panelQueueFooter.TabIndex = 1;
             // 
             // btnCancelAll
             // 
             this.btnCancelAll.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.btnCancelAll.Location = new System.Drawing.Point(348, 4);
+            this.btnCancelAll.Location = new System.Drawing.Point(268, 4);
             this.btnCancelAll.Name = "btnCancelAll";
             this.btnCancelAll.Size = new System.Drawing.Size(88, 25);
             this.btnCancelAll.TabIndex = 1;
@@ -466,9 +496,16 @@ namespace KtvDownloader.Forms
             this.btnClearFinished.UseVisualStyleBackColor = true;
             this.btnClearFinished.Click += new System.EventHandler(this.OnClearFinishedClick);
             // 
+            // lblResultSummary
+            // 
+            this.lblResultSummary.Location = new System.Drawing.Point(0, 0);
+            this.lblResultSummary.Name = "lblResultSummary";
+            this.lblResultSummary.Size = new System.Drawing.Size(100, 23);
+            this.lblResultSummary.TabIndex = 0;
+            // 
             // panelAction
             // 
-            this.panelAction.Controls.Add(this.btnPreview);
+            this.panelAction.Controls.Add(this.cboConvert);
             this.panelAction.Controls.Add(this.cboVocal);
             this.panelAction.Controls.Add(this.lblVocal);
             this.panelAction.Controls.Add(this.cboResolution);
@@ -482,21 +519,34 @@ namespace KtvDownloader.Forms
             this.panelAction.Size = new System.Drawing.Size(1184, 44);
             this.panelAction.TabIndex = 3;
             // 
+            // cboConvert
+            // 
+            this.cboConvert.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.cboConvert.FormattingEnabled = true;
+            this.cboConvert.Items.AddRange(new object[] {
+            "MP4",
+            "WAV",
+            "MP3"});
+            this.cboConvert.Location = new System.Drawing.Point(61, 9);
+            this.cboConvert.Name = "cboConvert";
+            this.cboConvert.Size = new System.Drawing.Size(100, 25);
+            this.cboConvert.TabIndex = 6;
+            // 
             // cboVocal
             // 
             this.cboVocal.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
             this.cboVocal.FormattingEnabled = true;
-            this.cboVocal.Location = new System.Drawing.Point(420, 9);
+            this.cboVocal.Location = new System.Drawing.Point(383, 8);
             this.cboVocal.Name = "cboVocal";
-            this.cboVocal.Size = new System.Drawing.Size(150, 24);
+            this.cboVocal.Size = new System.Drawing.Size(150, 25);
             this.cboVocal.TabIndex = 5;
             // 
             // lblVocal
             // 
             this.lblVocal.AutoSize = true;
-            this.lblVocal.Location = new System.Drawing.Point(344, 13);
+            this.lblVocal.Location = new System.Drawing.Point(321, 12);
             this.lblVocal.Name = "lblVocal";
-            this.lblVocal.Size = new System.Drawing.Size(72, 16);
+            this.lblVocal.Size = new System.Drawing.Size(68, 17);
             this.lblVocal.TabIndex = 4;
             this.lblVocal.Text = "音轨处理：";
             // 
@@ -504,17 +554,17 @@ namespace KtvDownloader.Forms
             // 
             this.cboResolution.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
             this.cboResolution.FormattingEnabled = true;
-            this.cboResolution.Location = new System.Drawing.Point(232, 9);
+            this.cboResolution.Location = new System.Drawing.Point(215, 8);
             this.cboResolution.Name = "cboResolution";
-            this.cboResolution.Size = new System.Drawing.Size(100, 24);
+            this.cboResolution.Size = new System.Drawing.Size(100, 25);
             this.cboResolution.TabIndex = 3;
             // 
             // lblResolution
             // 
             this.lblResolution.AutoSize = true;
-            this.lblResolution.Location = new System.Drawing.Point(160, 13);
+            this.lblResolution.Location = new System.Drawing.Point(167, 12);
             this.lblResolution.Name = "lblResolution";
-            this.lblResolution.Size = new System.Drawing.Size(56, 16);
+            this.lblResolution.Size = new System.Drawing.Size(56, 17);
             this.lblResolution.TabIndex = 2;
             this.lblResolution.Text = "清晰度：";
             // 
@@ -525,21 +575,10 @@ namespace KtvDownloader.Forms
             this.chkConvertMp4.CheckState = System.Windows.Forms.CheckState.Checked;
             this.chkConvertMp4.Location = new System.Drawing.Point(14, 12);
             this.chkConvertMp4.Name = "chkConvertMp4";
-            this.chkConvertMp4.Size = new System.Drawing.Size(130, 20);
+            this.chkConvertMp4.Size = new System.Drawing.Size(51, 21);
             this.chkConvertMp4.TabIndex = 1;
-            this.chkConvertMp4.Text = "转为 MP4（推荐）";
+            this.chkConvertMp4.Text = "转为";
             this.chkConvertMp4.UseVisualStyleBackColor = true;
-            // 
-            // btnPreview
-            // 
-            this.btnPreview.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.btnPreview.Location = new System.Drawing.Point(912, 8);
-            this.btnPreview.Name = "btnPreview";
-            this.btnPreview.Size = new System.Drawing.Size(128, 28);
-            this.btnPreview.TabIndex = 6;
-            this.btnPreview.Text = "预览选中项";
-            this.btnPreview.UseVisualStyleBackColor = true;
-            this.btnPreview.Click += new System.EventHandler(this.OnPreviewClick);
             // 
             // btnDownloadSelected
             // 
@@ -573,9 +612,8 @@ namespace KtvDownloader.Forms
             // statusSpring
             // 
             this.statusSpring.Name = "statusSpring";
-            this.statusSpring.Size = new System.Drawing.Size(1005, 19);
+            this.statusSpring.Size = new System.Drawing.Size(1015, 19);
             this.statusSpring.Spring = true;
-            this.statusSpring.Text = "";
             // 
             // statusProgress
             // 
@@ -584,9 +622,20 @@ namespace KtvDownloader.Forms
             this.statusProgress.Style = System.Windows.Forms.ProgressBarStyle.Continuous;
             this.statusProgress.Visible = false;
             // 
+            // browseToolBar
+            // 
+            this.browseToolBar.GripStyle = System.Windows.Forms.ToolStripGripStyle.Hidden;
+            this.browseToolBar.ImageScalingSize = new System.Drawing.Size(28, 28);
+            this.browseToolBar.Location = new System.Drawing.Point(0, 25);
+            this.browseToolBar.Name = "browseToolBar";
+            this.browseToolBar.Padding = new System.Windows.Forms.Padding(6, 4, 6, 4);
+            this.browseToolBar.RenderMode = System.Windows.Forms.ToolStripRenderMode.System;
+            this.browseToolBar.Size = new System.Drawing.Size(1184, 69);
+            this.browseToolBar.TabIndex = 5;
+            // 
             // MainForm
             // 
-            this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 16F);
+            this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 17F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.ClientSize = new System.Drawing.Size(1184, 689);
             this.Controls.Add(this.splitMain);
@@ -610,6 +659,7 @@ namespace KtvDownloader.Forms
             ((System.ComponentModel.ISupportInitialize)(this.splitMain)).EndInit();
             this.splitMain.ResumeLayout(false);
             this.grpResults.ResumeLayout(false);
+            this.grpResults.PerformLayout();
             this.grpQueue.ResumeLayout(false);
             this.panelQueueFooter.ResumeLayout(false);
             this.panelAction.ResumeLayout(false);
@@ -676,5 +726,8 @@ namespace KtvDownloader.Forms
         private System.Windows.Forms.ToolStripStatusLabel statusLabel;
         private System.Windows.Forms.ToolStripStatusLabel statusSpring;
         private System.Windows.Forms.ToolStripProgressBar statusProgress;
+        private System.Windows.Forms.Button btnRemove;
+        private System.Windows.Forms.Button btnAdd;
+        private System.Windows.Forms.ComboBox cboConvert;
     }
 }

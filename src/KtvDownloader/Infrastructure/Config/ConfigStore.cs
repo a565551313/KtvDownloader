@@ -67,6 +67,7 @@ namespace KtvDownloader.Infrastructure.Config
                 config.DefaultVocal = GetVocal(map, "DefaultVocal", config.DefaultVocal);
                 config.ConvertToMp4 = GetBool(map, "ConvertToMp4", config.ConvertToMp4);
                 config.PageSize = GetInt(map, "PageSize", config.PageSize);
+                config.OutputFormat = (OutputFormat)GetInt(map, "OutputFormat", (int)config.OutputFormat);
                 config.PreviewDurationSeconds = GetInt(map, "PreviewDurationSeconds", config.PreviewDurationSeconds);
                 config.LogLevel = GetString(map, "LogLevel", config.LogLevel);
                 config.Normalize();
@@ -112,6 +113,7 @@ namespace KtvDownloader.Infrastructure.Config
                 builder.AppendLine("  \"DefaultVocal\": " + Num((int)config.DefaultVocal) + ",");
                 builder.AppendLine("  \"ConvertToMp4\": " + (config.ConvertToMp4 ? "true" : "false") + ",");
                 builder.AppendLine("  \"PageSize\": " + Num(config.PageSize) + ",");
+                builder.AppendLine("  \"OutputFormat\": " + Num((int)config.OutputFormat) + ",");
                 builder.AppendLine("  \"PreviewDurationSeconds\": " + Num(config.PreviewDurationSeconds) + ",");
                 builder.AppendLine("  \"LogLevel\": " + MiniJson.Quote(config.LogLevel));
                 builder.AppendLine("}");

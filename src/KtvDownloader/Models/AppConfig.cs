@@ -20,16 +20,21 @@ namespace KtvDownloader.Models
         /// <summary>同时下载的任务数（1-8）。</summary>
         public int MaxConcurrency { get; set; } = 2;
 
-        /// <summary>默认取址分辨率。</summary>
+        // ── 以下几项不再出现在设置窗口里，由主界面的下拉框直接改并记住（避免两处重复设置）──
+
+        /// <summary>清晰度（主界面「清晰度」）。</summary>
         public string DefaultResolution { get; set; } = "720";
 
-        /// <summary>默认音轨处理方式。</summary>
+        /// <summary>音轨处理（主界面「音轨处理」）。</summary>
         public VocalOption DefaultVocal { get; set; } = VocalOption.KeepBoth;
 
-        /// <summary>默认是否转 MP4。</summary>
+        /// <summary>是否转码（主界面「转为」勾选框）。</summary>
         public bool ConvertToMp4 { get; set; } = true;
 
-        /// <summary>搜索结果每页条数。</summary>
+        /// <summary>转码格式（主界面「转为」下拉：MP4 / WAV / MP3），默认 MP4。</summary>
+        public OutputFormat OutputFormat { get; set; } = OutputFormat.Mp4;
+
+        /// <summary>搜索结果每页条数（主界面分页栏）。</summary>
         public int PageSize { get; set; } = 50;
 
         /// <summary>
@@ -95,6 +100,7 @@ namespace KtvDownloader.Models
             if (PreviewDurationSeconds > 0 && PreviewDurationSeconds < 10) PreviewDurationSeconds = 10;
 
             if (string.IsNullOrWhiteSpace(LogLevel)) LogLevel = "Debug";
+            if (!Enum.IsDefined(typeof(OutputFormat), OutputFormat)) OutputFormat = OutputFormat.Mp4;
         }
     }
 }

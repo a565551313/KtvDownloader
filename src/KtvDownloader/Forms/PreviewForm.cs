@@ -57,7 +57,7 @@ namespace KtvDownloader.Forms
         private int _singleTrackHits;
 
         /// <summary>探测间隔（毫秒）。</summary>
-        private const int AudioProbeIntervalMs = 300;
+        private const int _audioProbeIntervalMs = 300;
 
         /// <summary>最多探测多少轮（300ms × 40 = 12 秒）。</summary>
         private const int AudioProbeMaxAttempts = 40;
@@ -146,7 +146,7 @@ namespace KtvDownloader.Forms
         {
             _btnOverlay = new Button
             {
-                Text = "叠加层…",
+                Text = "剪辑…",
                 Dock = DockStyle.Right,
                 Width = 96,
                 FlatStyle = FlatStyle.Flat,
@@ -178,7 +178,13 @@ namespace KtvDownloader.Forms
         {
             base.OnShown(e);
 
-            // 初始化 VLC。
+            // 等待启动时的后台预热完成（已完成则瞬间返回）。
+            // 用异步版本，不阻塞 UI 线程，窗口保持"正在响应"。
+            lblStatus.Text = "正在初始化播放器...";
+            await KtvDownloader.Infrastructure.Media.VlcWarmup.WaitAsync(20000);
+            if (IsDisposed) return;
+
+            // 初始化 VLC（预热已完成时这里只要几毫秒）。
             _player = new VlcMediaPlayer(_logger);
             if (!_player.IsAvailable)
             {
@@ -315,7 +321,7 @@ namespace KtvDownloader.Forms
             _singleTrackHits = 0;
             _useChannelSwitching = false;
 
-            _audioProbeTimer = new System.Windows.Forms.Timer { Interval = AudioProbeIntervalMs };
+            _audioProbeTimer = new System.Windows.Forms.Timer { Interval = _audioProbeIntervalMs };
             _audioProbeTimer.Tick += OnAudioProbeTick;
             _audioProbeTimer.Start();
         }
@@ -511,6 +517,7 @@ namespace KtvDownloader.Forms
             if (_player == null) return;
 
             if (_player.IsPlaying()) _player.Pause();
+            else if (_player.GetState() == 4) _player.Resume();
             else _player.Play(_playablePath);
         }
 
@@ -683,7 +690,7 @@ namespace KtvDownloader.Forms
         /// </summary>
         private void StartOverlay()
         {
-            if (_composition == null || !_composition.Enabled || !_composition.ShowInPreview) return;
+            if (_composition == null || !_composition.Enabled) return;
             if (_composition.GetRenderableElements().Count == 0) return;
             if (IsDisposed) return;
 
@@ -731,6 +738,45 @@ namespace KtvDownloader.Forms
         /// 拿到一次就够了，之后不再问。
         /// </para>
         /// </summary>
+        /// <summary>
+        /// 后台探测 SAR，拿到显示尺寸后异步回调修正叠加层。
+        /// 不能同步等：ffmpeg 探测要几百毫秒，在 UI 线程会让窗口"未响应"。
+        /// </summary>
+        private void StartAsyncSarCorrection(int fallbackWidth, int fallbackHeight)
+        {
+            if (_mediaService == null || string.IsNullOrEmpty(_playablePath) ||
+                !File.Exists(_playablePath)) return;
+
+            var path = _playablePath;
+            Task.Run(async () =>
+            {
+                try
+                {
+                    var probe = await _mediaService.ProbeAsync(path).ConfigureAwait(false);
+                    if (probe == null || !probe.Usable || !probe.HasVideoSize) return;
+
+                    var displayW = probe.DisplayWidth;
+                    var displayH = probe.DisplayHeight;
+                    if (displayW <= 0 || displayH <= 0) return;
+                    if (displayW == fallbackWidth && displayH == fallbackHeight) return;   // 方形像素，不用修正
+
+                    if (IsDisposed || !IsHandleCreated) return;
+
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (IsDisposed || _overlayWindow == null || _overlayWindow.IsDisposed) return;
+                        _overlayWindow.VideoWidth = displayW;
+                        _overlayWindow.VideoHeight = displayH;
+                        RepositionOverlay();
+                    }));
+                }
+                catch
+                {
+                    // 探测失败：保留 VLC 报的尺寸，不影响播放。
+                }
+            });
+        }
+
         private void UpdateOverlay(long positionMilliseconds)
         {
             if (_overlayWindow == null || _overlayWindow.IsDisposed) return;
@@ -742,10 +788,16 @@ namespace KtvDownloader.Forms
                     int width, height;
                     if (_player != null && _player.TryGetVideoSize(out width, out height))
                     {
+                        // libVLC 报的是存储像素（如 720x480），但按 SAR 显示成 16:9。
+                        // 叠加层必须用显示像素，否则预览时文字/图片位置与画面错位。
+                        // 先用 VLC 的尺寸立即定位（不卡 UI），SAR 探测放到后台完成、
+                        // 拿到结果后再异步回调修正一次。
                         _overlayWindow.VideoWidth = width;
                         _overlayWindow.VideoHeight = height;
                         _overlayVideoSizeKnown = true;
                         RepositionOverlay();
+
+                        StartAsyncSarCorrection(width, height);
                     }
                 }
 
@@ -830,7 +882,13 @@ namespace KtvDownloader.Forms
         {
             if (_composition == null) return;
 
-            using (var editor = new OverlayEditorForm(
+            var resumePlayback = _player != null && _player.IsPlaying();
+            var resumePosition = _player == null ? 0 : _player.GetTime();
+            var restoreOverlay = _overlayWindow != null && _overlayWindow.Visible;
+            if (resumePlayback) _player.Pause();
+            StopOverlay();
+
+            using (var editor = new ClipEditorForm(
                 _composition,
                 _overlayStore,
                 _logger,
@@ -840,7 +898,17 @@ namespace KtvDownloader.Forms
             {
                 editor.ShowDialog(this);
 
-                if (!editor.Saved || _overlayStore == null) return;
+                if (resumePlayback && !IsDisposed && _player != null)
+                {
+                    _player.Resume();
+                    if (resumePosition > 0) _player.SetTime(resumePosition);
+                }
+
+                if (!editor.Saved || _overlayStore == null)
+                {
+                    if (restoreOverlay) StartOverlay();
+                    return;
+                }
 
                 // 编辑器改的是副本并且已经存盘，这里把新配置读回来**原地**替换，
                 // 这样主窗体持有的同一个实例也立刻看到新配置（下一次下载就生效）。
@@ -851,6 +919,7 @@ namespace KtvDownloader.Forms
                 catch (Exception ex)
                 {
                     _logger.Warn("重新载入叠加配置失败: " + ex.Message);
+                    if (restoreOverlay) StartOverlay();
                     return;
                 }
 
@@ -858,7 +927,7 @@ namespace KtvDownloader.Forms
                 StopOverlay();
                 StartOverlay();
 
-                lblStatus.Text = _composition.Enabled && _composition.ShowInPreview
+                lblStatus.Text = _composition.Enabled
                     ? "叠加层已更新"
                     : "叠加层已关闭";
             }

@@ -159,6 +159,54 @@ namespace KtvDownloader.Infrastructure.Config
             }
         }
 
+        /// <summary>
+        /// 把配置序列化成和文件内容相同的文本（不含注释）。剪辑窗口用它判断"有没有改过"。
+        /// </summary>
+        public static string Serialize(OverlayComposition composition)
+        {
+            if (composition == null) return string.Empty;
+
+            var copy = composition.Clone();
+            copy.Normalize();
+
+            var builder = new StringBuilder();
+            builder.AppendLine(BuildMetaLine(copy));
+            foreach (var element in copy.Elements)
+            {
+                if (element != null) builder.AppendLine(BuildElementLine(element));
+            }
+
+            return builder.ToString();
+        }
+
+        /// <summary><see cref="Serialize"/> 的逆操作（撤销 / 重做用）。解析不了的行跳过。</summary>
+        public static OverlayComposition Deserialize(string text)
+        {
+            var composition = new OverlayComposition();
+            if (string.IsNullOrEmpty(text)) return composition;
+
+            foreach (var raw in text.Split('\n'))
+            {
+                var line = (raw ?? string.Empty).Trim();
+                if (line.Length == 0 || line[0] == '#') continue;
+
+                var map = MiniJson.ParseObject(line);
+                if (map == null) continue;
+
+                if (string.Equals(GetString(map, "Kind", string.Empty), MetaKind, StringComparison.OrdinalIgnoreCase))
+                {
+                    ApplyMeta(composition, map);
+                    continue;
+                }
+
+                var element = ParseElement(map);
+                if (element != null) composition.Elements.Add(element);
+            }
+
+            composition.Normalize();
+            return composition;
+        }
+
         // ── Meta 行 ─────────────────────────────────────────────────
 
         private static string BuildMetaLine(OverlayComposition composition)
@@ -167,11 +215,12 @@ namespace KtvDownloader.Infrastructure.Config
             {
                 Field("Kind", MetaKind),
                 Field("Enabled", composition.Enabled),
-                Field("ShowInPreview", composition.ShowInPreview),
-                Field("BurnOnDownload", composition.BurnOnDownload),
                 Field("VideoEncoder", composition.VideoEncoder),
                 Field("VideoPreset", composition.VideoPreset),
-                Field("VideoCrf", composition.VideoCrf)
+                Field("VideoCrf", composition.VideoCrf),
+                Field("Aspect", (int)composition.Aspect),
+                Field("Fit", (int)composition.Fit),
+                Field("OutputShortSide", composition.OutputShortSide)
             };
 
             return "{" + string.Join(",", fields.ToArray()) + "}";
@@ -180,11 +229,12 @@ namespace KtvDownloader.Infrastructure.Config
         private static void ApplyMeta(OverlayComposition composition, IDictionary<string, string> map)
         {
             composition.Enabled = GetBool(map, "Enabled", composition.Enabled);
-            composition.ShowInPreview = GetBool(map, "ShowInPreview", composition.ShowInPreview);
-            composition.BurnOnDownload = GetBool(map, "BurnOnDownload", composition.BurnOnDownload);
             composition.VideoEncoder = GetString(map, "VideoEncoder", composition.VideoEncoder);
             composition.VideoPreset = GetString(map, "VideoPreset", composition.VideoPreset);
             composition.VideoCrf = GetInt(map, "VideoCrf", composition.VideoCrf);
+            composition.Aspect = (OutputAspect)GetInt(map, "Aspect", (int)composition.Aspect);
+            composition.Fit = (OutputFit)GetInt(map, "Fit", (int)composition.Fit);
+            composition.OutputShortSide = GetInt(map, "OutputShortSide", composition.OutputShortSide);
         }
 
         // ── 元素行 ──────────────────────────────────────────────────
@@ -193,7 +243,8 @@ namespace KtvDownloader.Infrastructure.Config
         {
             var fields = new List<string>
             {
-                Field("Kind", element.Kind == OverlayElementKind.Text ? "Text" : "Image"),
+                Field("Kind", element.Kind == OverlayElementKind.Text ? "Text"
+                    : element.Kind == OverlayElementKind.Mask ? "Mask" : "Image"),
                 Field("Name", element.Name),
                 Field("Visible", element.Visible),
                 Field("Anchor", (int)element.Anchor),
@@ -201,10 +252,22 @@ namespace KtvDownloader.Infrastructure.Config
                 Field("MarginY", element.MarginY),
                 Field("HasTimeWindow", element.HasTimeWindow),
                 Field("StartSeconds", element.StartSeconds),
-                Field("EndSeconds", element.EndSeconds)
+                Field("EndSeconds", element.EndSeconds),
+                Field("Repeat", element.Repeat),
+                Field("RepeatIntervalSeconds", element.RepeatIntervalSeconds),
+                Field("RepeatStaySeconds", element.RepeatStaySeconds),
+                Field("FadeInSeconds", element.FadeInSeconds),
+                Field("FadeOutSeconds", element.FadeOutSeconds)
             };
 
-            if (element.Kind == OverlayElementKind.Image)
+            if (element.Kind == OverlayElementKind.Mask)
+            {
+                fields.Add(Field("MaskWidth", element.MaskWidth));
+                fields.Add(Field("MaskHeight", element.MaskHeight));
+                fields.Add(Field("MaskColor", element.MaskColor));
+                fields.Add(Field("Opacity", element.Opacity));
+            }
+            else if (element.Kind == OverlayElementKind.Image)
             {
                 fields.Add(Field("ImagePath", element.ImagePath));
                 fields.Add(Field("RelativeWidth", element.RelativeWidth));
@@ -228,10 +291,11 @@ namespace KtvDownloader.Infrastructure.Config
         {
             var kindText = GetString(map, "Kind", "Image");
             var isText = string.Equals(kindText, "Text", StringComparison.OrdinalIgnoreCase);
+            var isMask = string.Equals(kindText, "Mask", StringComparison.OrdinalIgnoreCase);
 
             var element = new OverlayElement
             {
-                Kind = isText ? OverlayElementKind.Text : OverlayElementKind.Image,
+                Kind = isText ? OverlayElementKind.Text : (isMask ? OverlayElementKind.Mask : OverlayElementKind.Image),
                 Name = GetString(map, "Name", string.Empty),
                 Visible = GetBool(map, "Visible", true),
                 Anchor = GetAnchor(map, "Anchor", OverlayAnchor.TopRight),
@@ -239,10 +303,22 @@ namespace KtvDownloader.Infrastructure.Config
                 MarginY = GetInt(map, "MarginY", 24),
                 HasTimeWindow = GetBool(map, "HasTimeWindow", false),
                 StartSeconds = GetDouble(map, "StartSeconds", 0),
-                EndSeconds = GetDouble(map, "EndSeconds", 5)
+                EndSeconds = GetDouble(map, "EndSeconds", 5),
+                Repeat = GetBool(map, "Repeat", false),
+                RepeatIntervalSeconds = GetDouble(map, "RepeatIntervalSeconds", 30),
+                RepeatStaySeconds = GetDouble(map, "RepeatStaySeconds", 5),
+                FadeInSeconds = GetDouble(map, "FadeInSeconds", 0),
+                FadeOutSeconds = GetDouble(map, "FadeOutSeconds", 0)
             };
 
-            if (isText)
+            if (isMask)
+            {
+                element.MaskWidth = GetDouble(map, "MaskWidth", 1.0);
+                element.MaskHeight = GetDouble(map, "MaskHeight", 0.12);
+                element.MaskColor = GetString(map, "MaskColor", "#000000");
+                element.Opacity = GetDouble(map, "Opacity", 0.6);
+            }
+            else if (isText)
             {
                 element.Text = GetString(map, "Text", string.Empty);
                 element.FontFamily = GetString(map, "FontFamily", "黑体");

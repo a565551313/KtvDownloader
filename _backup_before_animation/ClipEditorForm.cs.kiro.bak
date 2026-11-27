@@ -5,10 +5,12 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using KtvDownloader.Controls;
 using KtvDownloader.Infrastructure.Config;
 using KtvDownloader.Infrastructure.Logging;
+using KtvDownloader.Infrastructure.Media;
 using KtvDownloader.Models;
 using KtvDownloader.Services;
 using KtvDownloader.Services.Interfaces;
@@ -16,81 +18,48 @@ using KtvDownloader.Services.Interfaces;
 namespace KtvDownloader.Forms
 {
     /// <summary>
-    /// 叠加层编辑器：管理水印图片与文字卡片，可直接在画布上拖动定位、设定显示时间段。
+    /// 剪辑窗口：左侧素材库（已下载视频）、中间预览、右侧属性页。
+    /// 目前提供叠加层（水印图片 / 文字卡片）编辑，后续简单剪辑功能也放在这里。
     /// <para>
-    /// 界面全部用代码构建，没有 Designer 文件 —— 控件多、布局是绝对定位，
-    /// 手写 Designer 分部类更容易出错，而且没法在沙箱里验证。
+    /// 界面布局由 <c>ClipEditorForm.Designer.cs</c> 初始化，可在 WinForms 设计器中调整。
     /// </para>
     /// <para>
     /// 编辑的是配置的<b>副本</b>（<see cref="OverlayComposition.Clone"/>）：
     /// 用户改到一半点"取消"，全局配置不该跟着变，正在跑的下载任务更不该受影响。
     /// </para>
     /// </summary>
-    public sealed class OverlayEditorForm : Form
+    public sealed partial class ClipEditorForm : Form
     {
         private readonly OverlayComposition _working;
         private readonly OverlayStore _store;
         private readonly ILogger _logger;
         private readonly IMediaService _mediaService;
-        private readonly string _sampleSource;
+        private string _sampleSource;
         private readonly Func<double> _currentTimeProvider;
 
         private CancellationTokenSource _sampleCts;
-
-        // ── 控件 ──
-        private OverlayDesignSurface _surface;
-        private CheckBox _chkEnabled;
-        private CheckBox _chkShowInPreview;
-        private CheckBox _chkBurnOnDownload;
-        private CheckBox _chkShowAllWindows;
-        private ComboBox _cboEncoder;
-        private Label _lblEncoderHint;
-        private ComboBox _cboPreset;
-        private NumericUpDown _numCrf;
-        private Button _btnSample;
-        private Label _lblSampleResult;
-
-        private ListBox _lstElements;
-        private Button _btnAddImage;
-        private Button _btnAddText;
-        private Button _btnDelete;
-        private Button _btnUp;
-        private Button _btnDown;
-
-        private Label _lblElementSummary;
-        private CheckBox _chkVisible;
-        private ComboBox _cboAnchor;
-        private NumericUpDown _numMarginX;
-        private NumericUpDown _numMarginY;
-        private CheckBox _chkTimeWindow;
-        private NumericUpDown _numStart;
-        private NumericUpDown _numEnd;
-        private Button _btnMarkStart;
-        private Button _btnMarkEnd;
-
-        private Panel _pnlImage;
-        private TextBox _txtImagePath;
-        private Button _btnBrowseImage;
-        private NumericUpDown _numRelativeWidth;
-        private NumericUpDown _numOpacity;
-
-        private Panel _pnlText;
-        private ComboBox _cboTextPreset;
-        private TextBox _txtText;
-        private TextBox _txtFontFamily;
-        private NumericUpDown _numFontSize;
-        private Button _btnFillColor;
-        private Button _btnBorderColor;
-        private NumericUpDown _numBorderWidth;
-        private CheckBox _chkShadow;
-
-        private Button _btnOk;
-        private Button _btnCancel;
+        private VlcMediaPlayer _previewPlayer;
+        private OverlayLayeredWindow _previewOverlay;
+        private System.Windows.Forms.Timer _previewTimer;
+        private bool _isSeekingPreview;
+        private bool _previewHooksAttached;
+        private bool _previewVideoSizeKnown;
 
         private bool _syncing;   // 防止"代码改控件"又触发"控件改代码"的死循环
 
         /// <summary>保存成功后置 true，调用方据此决定要不要刷新预览。</summary>
         public bool Saved { get; private set; }
+
+        private bool _previewSessionActive;    // 是否有活动的预览会话
+        private bool _isPausedForEdit;         // 是否为了编辑而暂停
+
+        public ClipEditorForm()
+        {
+            _working = new OverlayComposition();
+            InitializeComponent();
+            _surface.Composition = _working;
+            _surface.ShowAllWindows = true;
+        }
 
         /// <param name="composition">当前配置（会被克隆，不直接改）。</param>
         /// <param name="store">保存目标。</param>
@@ -99,24 +68,30 @@ namespace KtvDownloader.Forms
         /// <param name="currentTimeProvider">
         /// 取当前播放时刻（秒），供「标记为当前播放位置」用；传 null 则该按钮不可用。
         /// </param>
-        public OverlayEditorForm(
+        public ClipEditorForm(
             OverlayComposition composition,
             OverlayStore store,
             ILogger logger,
             IMediaService mediaService = null,
             string sampleSource = null,
-            Func<double> currentTimeProvider = null)
+            Func<double> currentTimeProvider = null,
+            string libraryDirectory = null)
         {
             _working = (composition ?? new OverlayComposition()).Clone();
+            _working.Enabled = true;   // 剪辑独立后没有总开关，配置在剪辑窗口里永远生效
             _store = store;
             _logger = logger;
             _mediaService = mediaService;
             _sampleSource = sampleSource;
             _currentTimeProvider = currentTimeProvider;
 
-            BuildUi();
+            InitializeComponent();
+            InitializeEditorControls();
             RefreshElementList();
             RefreshGlobalControls();
+            UpdatePreviewSourceState();
+            InitializeFrameControls();
+            InitializeLibrary(libraryDirectory);
 
             // 从预览窗口打开时，用真实视频的分辨率当画布比例；否则按 720p。
             BeginProbeVideoSize();
@@ -127,365 +102,96 @@ namespace KtvDownloader.Forms
 
         #region 界面构建
 
-        private void BuildUi()
+        private void InitializeEditorControls()
         {
-            Text = "叠加层设置（水印 / 片头卡片）";
-            ClientSize = new Size(1010, 700);
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            ShowInTaskbar = false;
-            StartPosition = FormStartPosition.CenterParent;
-            Font = new Font("Microsoft YaHei UI", 9f);
+            _surface.Composition = _working;
+            _surface.VideoWidth = 1280;
+            _surface.VideoHeight = 720;
+            _surface.ShowAllWindows = true;
 
-            // ── 左：设计画布 ──
-            _surface = new OverlayDesignSurface
+            _syncing = true;
+            try
             {
-                Location = new Point(12, 12),
-                Size = new Size(620, 380),
-                Composition = _working,
-                VideoWidth = 1280,
-                VideoHeight = 720,
-                ShowAllWindows = true
-            };
-            _surface.ElementMoved += OnSurfaceElementMoved;
-            _surface.SelectedElementChanged += OnSurfaceSelectionChanged;
-            Controls.Add(_surface);
-
-            var lblSurfaceHint = NewLabel(
-                "拖动画面上的元素即可调整位置，会自动吸附到九宫格锚点。位置与大小以 720p 为基准，渲染时按实际分辨率等比缩放。",
-                12, 396, 620);
-            lblSurfaceHint.ForeColor = Color.Gray;
-            Controls.Add(lblSurfaceHint);
-
-            // ── 左下：全局设置 ──
-            _chkEnabled = NewCheck("启用叠加层（总开关）", 12, 424, 190);
-            _chkEnabled.CheckedChanged += OnGlobalChanged;
-            Controls.Add(_chkEnabled);
-
-            _chkShowInPreview = NewCheck("预览时显示", 210, 424, 110);
-            _chkShowInPreview.CheckedChanged += OnGlobalChanged;
-            Controls.Add(_chkShowInPreview);
-
-            _chkBurnOnDownload = NewCheck("下载时烧进视频", 330, 424, 140);
-            _chkBurnOnDownload.CheckedChanged += OnGlobalChanged;
-            Controls.Add(_chkBurnOnDownload);
-
-            _chkShowAllWindows = NewCheck("画布显示全部时间段", 480, 424, 152);
-            _chkShowAllWindows.Checked = true;
-            _chkShowAllWindows.CheckedChanged += delegate
-            {
-                _surface.ShowAllWindows = _chkShowAllWindows.Checked;
-                _surface.Invalidate();
-            };
-            Controls.Add(_chkShowAllWindows);
-
-            Controls.Add(NewLabel("视频编码器", 12, 458, 76));
-            _cboEncoder = NewCombo(88, 454, 130);
-            _cboEncoder.Items.AddRange(new object[]
-            {
-                // 「自动」是默认项，也是绝大多数人该用的：烧录时实测本机
-                // 哪个硬件编码器真能跑通就用哪个，都不行才回落 libx264。
-                AutoEncoderLabel, "libx264", "h264_nvenc", "h264_qsv", "h264_amf"
-            });
-            _cboEncoder.SelectedIndexChanged += OnGlobalChanged;
-            Controls.Add(_cboEncoder);
-
-            Controls.Add(NewLabel("速度档", 226, 458, 50));
-            _cboPreset = NewCombo(276, 454, 100);
-            _cboPreset.Items.AddRange(new object[]
-            {
-                "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"
-            });
-            _cboPreset.SelectedIndexChanged += OnGlobalChanged;
-            Controls.Add(_cboPreset);
-
-            Controls.Add(NewLabel("质量 CRF", 384, 458, 62));
-            _numCrf = NewNumeric(446, 454, 60, 0, 51, 0, 1);
-            _numCrf.ValueChanged += OnGlobalChanged;
-            Controls.Add(_numCrf);
-
-            Controls.Add(NewLabel("（CRF 越小画质越好、文件越大；20 在 KTV 场景肉眼无损）", 512, 458, 120));
-
-            _btnSample = NewButton("试烧样片…", 12, 488, 110);
-            _btnSample.Click += OnSampleClick;
-            Controls.Add(_btnSample);
-
-            _lblSampleResult = NewLabel(string.Empty, 130, 492, 502);
-            _lblSampleResult.ForeColor = Color.Gray;
-            Controls.Add(_lblSampleResult);
-
-            var lblCost = NewLabel(
-                "⚠ 烧录 = 整首重编码。视频从「流拷贝几秒」变成「解码+编码一两分钟」，哪怕叠加只出现 5 秒也一样。\r\n" +
-                "用 libx264（纯 CPU）批量下载时建议把并发降到 1，两个编码进程会吃满 CPU 反而更慢；\r\n" +
-                "用硬件编码器则不受此限，但消费级显卡的并发编码会话数有上限。烧录失败不会丢掉歌曲，会保留无水印版本。",
-                12, 520, 620);
-            lblCost.Height = 46;
-            lblCost.ForeColor = Color.FromArgb(180, 90, 40);
-            Controls.Add(lblCost);
-
-            _lblEncoderHint = NewLabel(string.Empty, 12, 626, 620);
-            _lblEncoderHint.ForeColor = Color.FromArgb(30, 110, 60);
-            Controls.Add(_lblEncoderHint);
-
-            var lblFidelity = NewLabel(
-                "预览用 GDI+ 排版，成品用 ffmpeg 的 libfreetype，字距会有几像素差异，描边已按 borderw 语义对齐。\r\n" +
-                "要确认最终效果请点「试烧样片」——那才是真成品。字重由字体文件决定，预览刻意不加粗。",
-                12, 572, 620);
-            lblFidelity.Height = 46;
-            lblFidelity.ForeColor = Color.Gray;
-            Controls.Add(lblFidelity);
-
-            // ── 右：元素列表 ──
-            Controls.Add(NewLabel("元素（后面的盖在前面的上面）", 648, 12, 350));
-
-            _lstElements = new ListBox
-            {
-                Location = new Point(648, 34),
-                Size = new Size(350, 132),
-                IntegralHeight = false,
-                HorizontalScrollbar = true
-            };
-            _lstElements.SelectedIndexChanged += OnListSelectionChanged;
-            Controls.Add(_lstElements);
-
-            _btnAddImage = NewButton("加图片", 648, 172, 66);
-            _btnAddImage.Click += OnAddImage;
-            Controls.Add(_btnAddImage);
-
-            _btnAddText = NewButton("加文字", 719, 172, 66);
-            _btnAddText.Click += OnAddText;
-            Controls.Add(_btnAddText);
-
-            _btnDelete = NewButton("删除", 790, 172, 60);
-            _btnDelete.Click += OnDeleteElement;
-            Controls.Add(_btnDelete);
-
-            _btnUp = NewButton("上移", 855, 172, 66);
-            _btnUp.Click += OnMoveUp;
-            Controls.Add(_btnUp);
-
-            _btnDown = NewButton("下移", 926, 172, 66);
-            _btnDown.Click += OnMoveDown;
-            Controls.Add(_btnDown);
-
-            // ── 右：属性 ──
-            _lblElementSummary = NewLabel(string.Empty, 648, 206, 350);
-            _lblElementSummary.ForeColor = Color.DimGray;
-            Controls.Add(_lblElementSummary);
-
-            _chkVisible = NewCheck("显示这个元素", 648, 228, 130);
-            _chkVisible.CheckedChanged += OnElementPropertyChanged;
-            Controls.Add(_chkVisible);
-
-            Controls.Add(NewLabel("锚点", 790, 230, 34));
-            _cboAnchor = NewCombo(824, 226, 90);
-            foreach (OverlayAnchor anchor in Enum.GetValues(typeof(OverlayAnchor)))
-            {
-                _cboAnchor.Items.Add(OverlayElement.AnchorText(anchor));
+                _cboEncoder.Items.AddRange(new object[]
+                {
+                    AutoEncoderLabel, "libx264", "h264_nvenc", "h264_qsv", "h264_amf"
+                });
+                _cboPreset.Items.AddRange(new object[]
+                {
+                    "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"
+                });
+                foreach (OverlayAnchor anchor in Enum.GetValues(typeof(OverlayAnchor)))
+                    _cboAnchor.Items.Add(OverlayElement.AnchorText(anchor));
+                foreach (var preset in OverlayTextPresets.All)
+                    _cboTextPreset.Items.Add(preset);
+                FillInstalledFonts(_cboFontFamily);
             }
-            _cboAnchor.SelectedIndexChanged += OnElementPropertyChanged;
-            Controls.Add(_cboAnchor);
-
-            Controls.Add(NewLabel("边距", 922, 230, 34));
-            _numMarginX = NewNumeric(956, 226, 46, 0, 2000, 0, 1);
-            _numMarginX.ValueChanged += OnElementPropertyChanged;
-            Controls.Add(_numMarginX);
-
-            Controls.Add(NewLabel("位置", 648, 262, 34));
-            _numMarginY = NewNumeric(682, 258, 46, 0, 2000, 0, 1);
-            _numMarginY.ValueChanged += OnElementPropertyChanged;
-            Controls.Add(_numMarginY);
-            Controls.Add(NewLabel("X / Y（720p 基准像素，靠中/居中的那一轴不生效）", 734, 262, 254));
-
-            _chkTimeWindow = NewCheck("只在指定时间段显示", 648, 288, 160);
-            _chkTimeWindow.CheckedChanged += OnElementPropertyChanged;
-            Controls.Add(_chkTimeWindow);
-
-            Controls.Add(NewLabel("从", 812, 290, 22));
-            _numStart = NewNumeric(834, 286, 62, 0, 36000, 1, (decimal)0.5);
-            _numStart.ValueChanged += OnElementPropertyChanged;
-            Controls.Add(_numStart);
-
-            Controls.Add(NewLabel("到", 902, 290, 22));
-            _numEnd = NewNumeric(924, 286, 62, 0, 36000, 1, (decimal)0.5);
-            _numEnd.ValueChanged += OnElementPropertyChanged;
-            Controls.Add(_numEnd);
-
-            _btnMarkStart = NewButton("起点=当前播放位置", 648, 316, 160);
-            _btnMarkStart.Click += delegate { MarkCurrentTime(true); };
-            Controls.Add(_btnMarkStart);
-
-            _btnMarkEnd = NewButton("终点=当前播放位置", 814, 316, 160);
-            _btnMarkEnd.Click += delegate { MarkCurrentTime(false); };
-            Controls.Add(_btnMarkEnd);
-
-            // ── 图片属性 ──
-            _pnlImage = new Panel { Location = new Point(648, 348), Size = new Size(350, 96) };
-
-            var lblImagePath = NewLabel("图片", 0, 6, 34);
-            _txtImagePath = new TextBox { Location = new Point(36, 2), Size = new Size(230, 23), ReadOnly = true };
-            _btnBrowseImage = NewButton("浏览…", 272, 1, 76);
-            _btnBrowseImage.Click += OnBrowseImage;
-
-            var lblRelWidth = NewLabel("宽度占画面", 0, 40, 76);
-            _numRelativeWidth = NewNumeric(80, 36, 56, 2, 80, 0, 1);
-            _numRelativeWidth.ValueChanged += OnElementPropertyChanged;
-            var lblRelWidthUnit = NewLabel("%　不透明度", 140, 40, 84);
-            _numOpacity = NewNumeric(226, 36, 56, 5, 100, 0, 5);
-            _numOpacity.ValueChanged += OnElementPropertyChanged;
-            var lblOpacityUnit = NewLabel("%", 286, 40, 20);
-
-            var lblImageHint = NewLabel("建议用透明 PNG。相对宽度按画面宽算，换分辨率不用重调。", 0, 70, 348);
-            lblImageHint.ForeColor = Color.Gray;
-
-            _pnlImage.Controls.AddRange(new Control[]
+            finally
             {
-                lblImagePath, _txtImagePath, _btnBrowseImage,
-                lblRelWidth, _numRelativeWidth, lblRelWidthUnit, _numOpacity, lblOpacityUnit,
-                lblImageHint
-            });
-            Controls.Add(_pnlImage);
-
-            // ── 文本属性 ──
-            _pnlText = new Panel { Location = new Point(648, 348), Size = new Size(350, 232) };
-
-            var lblPreset = NewLabel("样式预设", 0, 6, 62);
-            _cboTextPreset = NewCombo(64, 2, 200);
-            foreach (var preset in OverlayTextPresets.All) _cboTextPreset.Items.Add(preset);
-            _cboTextPreset.SelectedIndexChanged += OnTextPresetChanged;
-
-            var lblText = NewLabel("文字", 0, 36, 34);
-            _txtText = new TextBox
-            {
-                Location = new Point(36, 32),
-                Size = new Size(312, 66),
-                Multiline = true,
-                ScrollBars = ScrollBars.Vertical,
-                AcceptsReturn = true
-            };
-            _txtText.TextChanged += OnElementPropertyChanged;
-
-            var lblFont = NewLabel("字体", 0, 108, 34);
-            _txtFontFamily = new TextBox { Location = new Point(36, 104), Size = new Size(120, 23) };
-            _txtFontFamily.TextChanged += OnElementPropertyChanged;
-
-            var lblFontSize = NewLabel("字号", 164, 108, 34);
-            _numFontSize = NewNumeric(200, 104, 56, 8, 400, 0, 1);
-            _numFontSize.ValueChanged += OnElementPropertyChanged;
-
-            var lblFontHint = NewLabel("（像素，720p 基准）", 260, 108, 90);
-            lblFontHint.ForeColor = Color.Gray;
-
-            _btnFillColor = NewButton("填充色", 0, 136, 76);
-            _btnFillColor.Click += delegate { PickColor(true); };
-            _btnBorderColor = NewButton("描边色", 82, 136, 76);
-            _btnBorderColor.Click += delegate { PickColor(false); };
-
-            var lblBorderWidth = NewLabel("描边宽", 168, 140, 50);
-            _numBorderWidth = NewNumeric(220, 136, 50, 0, 40, 0, 1);
-            _numBorderWidth.ValueChanged += OnElementPropertyChanged;
-
-            _chkShadow = NewCheck("投影", 280, 138, 60);
-            _chkShadow.CheckedChanged += OnElementPropertyChanged;
-
-            var lblTextHint = NewLabel(
-                "字体要能在 C:\\Windows\\Fonts 下找到。想要粗体请填粗体字体文件名\r\n" +
-                "（drawtext 没有加粗选项，预览这边也刻意不加粗，两边才一致）。",
-                0, 168, 348);
-            lblTextHint.Height = 34;
-            lblTextHint.ForeColor = Color.Gray;
-
-            var lblMultiLine = NewLabel("换行直接按回车即可；烧录时会自动统一成 LF（避免行尾出现方框）。", 0, 204, 348);
-            lblMultiLine.ForeColor = Color.Gray;
-
-            _pnlText.Controls.AddRange(new Control[]
-            {
-                lblPreset, _cboTextPreset, lblText, _txtText,
-                lblFont, _txtFontFamily, lblFontSize, _numFontSize, lblFontHint,
-                _btnFillColor, _btnBorderColor, lblBorderWidth, _numBorderWidth, _chkShadow,
-                lblTextHint, lblMultiLine
-            });
-            Controls.Add(_pnlText);
-
-            // ── 底部按钮 ──
-            _btnOk = NewButton("保存", 806, 656, 90);
-            _btnOk.Click += OnOkClick;
-            Controls.Add(_btnOk);
-
-            _btnCancel = NewButton("取消", 906, 656, 90);
-            _btnCancel.DialogResult = DialogResult.Cancel;
-            Controls.Add(_btnCancel);
-
-            AcceptButton = _btnOk;
-            CancelButton = _btnCancel;
-        }
-
-        private static Label NewLabel(string text, int x, int y, int width)
-        {
-            return new Label
-            {
-                Text = text,
-                Location = new Point(x, y),
-                Size = new Size(width, 20),
-                AutoSize = false
-            };
-        }
-
-        private static CheckBox NewCheck(string text, int x, int y, int width)
-        {
-            return new CheckBox
-            {
-                Text = text,
-                Location = new Point(x, y),
-                Size = new Size(width, 22),
-                AutoSize = false
-            };
-        }
-
-        private static Button NewButton(string text, int x, int y, int width)
-        {
-            return new Button
-            {
-                Text = text,
-                Location = new Point(x, y),
-                Size = new Size(width, 26),
-                AutoSize = false,
-                TabStop = true
-            };
-        }
-
-        private static ComboBox NewCombo(int x, int y, int width)
-        {
-            return new ComboBox
-            {
-                Location = new Point(x, y),
-                Size = new Size(width, 24),
-                DropDownStyle = ComboBoxStyle.DropDownList
-            };
+                _syncing = false;
+            }
         }
 
         /// <summary>
-        /// 建一个 NumericUpDown。
-        /// <para>
-        /// ⚠️ 必须先设 <c>Minimum</c>/<c>Maximum</c> 再设 <c>Value</c>：
-        /// 反过来写的话，Value 落在旧区间外会直接抛 <c>ArgumentOutOfRangeException</c>，
-        /// 而且是构造窗口时就炸，整个编辑器打不开。
-        /// </para>
+        /// 用本机已安装字体填充字体下拉框。按名字排序去重，常用的中文字体排前面。
         /// </summary>
-        private static NumericUpDown NewNumeric(
-            int x, int y, int width, decimal minimum, decimal maximum, int decimalPlaces, decimal increment)
+        private static void FillInstalledFonts(ComboBox combo)
         {
-            return new NumericUpDown
+            var names = new System.Collections.Generic.List<string>();
+            try
             {
-                Location = new Point(x, y),
-                Size = new Size(width, 23),
-                Minimum = minimum,
-                Maximum = maximum,
-                DecimalPlaces = decimalPlaces,
-                Increment = increment,
-                Value = minimum
-            };
+                using (var fonts = new System.Drawing.Text.InstalledFontCollection())
+                {
+                    foreach (var family in fonts.Families)
+                    {
+                        if (!string.IsNullOrEmpty(family.Name)) names.Add(family.Name);
+                    }
+                }
+            }
+            catch
+            {
+                // 枚举失败时至少给几个常见项。
+            }
+
+            if (names.Count == 0)
+                names.AddRange(new[] { "微软雅黑", "黑体", "宋体", "Arial" });
+
+            names.Sort(System.StringComparer.OrdinalIgnoreCase);
+
+            // 常用中文字体提到最前面，方便选用。
+            var preferred = new[] { "微软雅黑", "黑体", "宋体", "SimHei", "Microsoft YaHei", "SimSun" };
+            foreach (var p in preferred)
+            {
+                var hit = names.Find(n => string.Equals(n, p, System.StringComparison.OrdinalIgnoreCase));
+                if (hit != null && combo.Items.IndexOf(hit) < 0)
+                {
+                    combo.Items.Add(hit);
+                    names.Remove(hit);
+                }
+            }
+
+            foreach (var name in names)
+            {
+                if (combo.Items.IndexOf(name) < 0) combo.Items.Add(name);
+            }
+        }
+
+        /// <summary>
+        /// 尝试把下拉框选中项设为指定字体名，找不到返回 false（调用方用 Text 兜底）。
+        /// </summary>
+        private static bool SetComboValue(ComboBox combo, string value)
+        {
+            if (combo == null || string.IsNullOrEmpty(value)) return false;
+
+            for (var i = 0; i < combo.Items.Count; i++)
+            {
+                if (string.Equals(combo.Items[i] as string, value, System.StringComparison.OrdinalIgnoreCase))
+                {
+                    combo.SelectedIndex = i;
+                    return true;
+                }
+            }
+            return false;
         }
 
         #endregion
@@ -540,9 +246,6 @@ namespace KtvDownloader.Forms
             _syncing = true;
             try
             {
-                _chkEnabled.Checked = _working.Enabled;
-                _chkShowInPreview.Checked = _working.ShowInPreview;
-                _chkBurnOnDownload.Checked = _working.BurnOnDownload;
 
                 SelectOrAdd(_cboEncoder, EncoderToUi(_working.VideoEncoder));
                 SelectOrAdd(_cboPreset, _working.VideoPreset);
@@ -553,13 +256,13 @@ namespace KtvDownloader.Forms
                                       File.Exists(_sampleSource);
 
                 _btnSample.Enabled = usableForSample;
-                _btnMarkStart.Enabled = _currentTimeProvider != null;
-                _btnMarkEnd.Enabled = _currentTimeProvider != null;
+                _btnMarkStart.Enabled = HasPlaybackClock;
+                _btnMarkEnd.Enabled = HasPlaybackClock;
 
                 if (!usableForSample)
                 {
                     _lblSampleResult.Text = _mediaService == null || string.IsNullOrEmpty(_sampleSource)
-                        ? "（从预览窗口打开才能试烧样片）"
+                        ? "（先在左侧素材库选择一个视频）"
                         : "（样片源文件不存在）";
                 }
             }
@@ -588,24 +291,27 @@ namespace KtvDownloader.Forms
                 _btnDelete.Enabled = has;
                 _btnUp.Enabled = has;
                 _btnDown.Enabled = has;
-                _btnMarkStart.Enabled = has && _currentTimeProvider != null;
-                _btnMarkEnd.Enabled = has && _currentTimeProvider != null;
+                _btnMarkStart.Enabled = has && HasPlaybackClock;
+                _btnMarkEnd.Enabled = has && HasPlaybackClock;
 
                 _pnlImage.Visible = has && element.Kind == OverlayElementKind.Image;
                 _pnlText.Visible = has && element.Kind == OverlayElementKind.Text;
+                _pnlMask.Visible = has && element.Kind == OverlayElementKind.Mask;
 
                 if (!has)
                 {
-                    _lblElementSummary.Text = "还没有元素。点「加图片」放台标水印，或「加文字」做片头卡片。";
+                    _lblElementSummary.Text = "还没有元素。点「加图片」放台标，「加文字」做片头，「加遮罩」做公告条 / 标题底板。";
                     return;
                 }
 
                 _lblElementSummary.Text = string.Format("{0}　·　{1}",
-                    element.Kind == OverlayElementKind.Image ? "图片元素" : "文字元素",
+                    element.Kind == OverlayElementKind.Image ? "图片元素"
+                        : element.Kind == OverlayElementKind.Mask ? "遮罩元素" : "文字元素",
                     OverlayElement.AnchorText(element.Anchor));
 
                 _chkVisible.Checked = element.Visible;
                 _cboAnchor.SelectedIndex = (int)element.Anchor;
+                UpdateMarginLabels(element.Anchor);
                 SetNumeric(_numMarginX, element.MarginX);
                 SetNumeric(_numMarginY, element.MarginY);
 
@@ -613,7 +319,11 @@ namespace KtvDownloader.Forms
                 SetNumericDecimal(_numStart, (decimal)element.StartSeconds);
                 SetNumericDecimal(_numEnd, (decimal)element.EndSeconds);
 
-                if (element.Kind == OverlayElementKind.Image)
+                if (element.Kind == OverlayElementKind.Mask)
+                {
+                    FillMaskPanel(element);
+                }
+                else if (element.Kind == OverlayElementKind.Image)
                 {
                     _txtImagePath.Text = element.ImagePath;
                     SetNumericDecimal(_numRelativeWidth, (decimal)(element.RelativeWidth * 100));
@@ -622,7 +332,8 @@ namespace KtvDownloader.Forms
                 else
                 {
                     _txtText.Text = element.Text;
-                    _txtFontFamily.Text = element.FontFamily;
+                    if (!SetComboValue(_cboFontFamily, element.FontFamily))
+                    _cboFontFamily.Text = element.FontFamily;
                     SetNumeric(_numFontSize, element.FontSizePx);
                     SetNumeric(_numBorderWidth, element.BorderWidthPx);
                     _chkShadow.Checked = element.Shadow;
@@ -733,14 +444,12 @@ namespace KtvDownloader.Forms
         {
             if (_syncing) return;
 
-            _working.Enabled = _chkEnabled.Checked;
-            _working.ShowInPreview = _chkShowInPreview.Checked;
-            _working.BurnOnDownload = _chkBurnOnDownload.Checked;
             _working.VideoEncoder = EncoderFromUi(_cboEncoder.SelectedItem as string);
             _working.VideoPreset = _cboPreset.SelectedItem as string ?? "veryfast";
             _working.VideoCrf = (int)_numCrf.Value;
 
             _surface.Invalidate();
+            UpdatePreviewOverlay();
         }
 
         private void OnListSelectionChanged(object sender, EventArgs e)
@@ -754,7 +463,20 @@ namespace KtvDownloader.Forms
             if (_syncing) return;
 
             var element = _surface.SelectedElement;
-            if (element == null) return;
+
+            // 画布上点空白处取消选中时，同步清空右侧列表与属性面板，
+            // 否则列表仍高亮旧元素，用户改属性会作用到未选中的对象上。
+            if (element == null)
+            {
+                if (_lstElements.SelectedIndex != -1)
+                {
+                    _syncing = true;
+                    try { _lstElements.SelectedIndex = -1; }
+                    finally { _syncing = false; }
+                }
+                RefreshPropertyPanel();
+                return;
+            }
 
             var index = _working.Elements.IndexOf(element);
             if (index >= 0 && index != _lstElements.SelectedIndex)
@@ -768,11 +490,68 @@ namespace KtvDownloader.Forms
         }
 
         /// <summary>画布上拖动结束：把新的锚点/边距同步回属性面板，并刷新列表描述。</summary>
+        private bool HasPlaybackClock
+        {
+            get
+            {
+                // 修改：使用会话状态而不是 _playbackHost.Visible
+                return (_previewPlayer != null && _previewPlayer.IsAvailable && _previewSessionActive) ||
+                       _currentTimeProvider != null;
+            }
+        }
+
         private void OnSurfaceElementMoved(object sender, EventArgs e)
         {
             RefreshElementListText();
             RefreshPropertyPanel();
+            UpdatePreviewOverlay();
         }
+
+        private void OnShowAllWindowsChanged(object sender, EventArgs e)
+        {
+            _surface.ShowAllWindows = _chkShowAllWindows.Checked;
+            _surface.Invalidate();
+        }
+
+        private void OnMarkStartClick(object sender, EventArgs e)
+        {
+            MarkCurrentTime(true);
+        }
+
+        private void OnMarkEndClick(object sender, EventArgs e)
+        {
+            MarkCurrentTime(false);
+        }
+
+        private void OnPickFillColorClick(object sender, EventArgs e)
+        {
+            PickColor(true);
+        }
+
+        private void OnPickBorderColorClick(object sender, EventArgs e)
+        {
+            PickColor(false);
+        }
+
+        private static bool IsHorizontalCenter(OverlayAnchor a)
+        {
+            return a == OverlayAnchor.TopCenter || a == OverlayAnchor.Center || a == OverlayAnchor.BottomCenter;
+        }
+
+        private static bool IsVerticalCenter(OverlayAnchor a)
+        {
+            return a == OverlayAnchor.MiddleLeft || a == OverlayAnchor.Center || a == OverlayAnchor.MiddleRight;
+        }
+
+        /// <summary>水平/垂直标签随锚点变化，告诉用户这个数现在代表什么。</summary>
+        private void UpdateMarginLabels(OverlayAnchor anchor)
+        {
+            lblMarginTitle.Text = IsHorizontalCenter(anchor) ? "水平±" : "水平";
+            lblPositionTitle.Text = IsVerticalCenter(anchor) ? "垂直±" : "垂直";
+        }
+
+        /// <summary>选择预设锚点时使用的边距（720p 基准像素），与新建元素的默认值一致。</summary>
+        private const int DefaultAnchorMargin = 24;
 
         private void OnElementPropertyChanged(object sender, EventArgs e)
         {
@@ -784,17 +563,50 @@ namespace KtvDownloader.Forms
             element.Visible = _chkVisible.Checked;
 
             var anchorIndex = _cboAnchor.SelectedIndex;
-            if (anchorIndex >= 0 && Enum.IsDefined(typeof(OverlayAnchor), anchorIndex))
+            var anchorChanged = false;
+            if (anchorIndex >= 0 && Enum.IsDefined(typeof(OverlayAnchor), anchorIndex) &&
+                element.Anchor != (OverlayAnchor)anchorIndex)
+            {
                 element.Anchor = (OverlayAnchor)anchorIndex;
+                anchorChanged = true;
+            }
 
-            element.MarginX = (int)_numMarginX.Value;
-            element.MarginY = (int)_numMarginY.Value;
+            if (anchorChanged)
+            {
+                // ⚠️ 边距是"相对当前锚点"的距离。拖动后边距记录的是拖到的位置
+                // （比如靠右锚点下 MarginX = 900），切换到别的预设锚点时如果沿用这个值，
+                // 元素会被推到离新锚点 900 像素的地方 —— 表现为"手动移动过之后预设位置全错"。
+                // 所以用户主动选预设锚点时，边距恢复成默认值，元素准确落到预设位置。
+                // 居中的方向归零（正好在中线上），靠边的方向用默认边距。
+                element.MarginX = IsHorizontalCenter(element.Anchor) ? 0 : DefaultAnchorMargin;
+                element.MarginY = IsVerticalCenter(element.Anchor) ? 0 : DefaultAnchorMargin;
+
+                _syncing = true;
+                try
+                {
+                    SetNumeric(_numMarginX, element.MarginX);
+                    SetNumeric(_numMarginY, element.MarginY);
+                }
+                finally
+                {
+                    _syncing = false;
+                }
+            }
+            else
+            {
+                element.MarginX = (int)_numMarginX.Value;
+                element.MarginY = (int)_numMarginY.Value;
+            }
 
             element.HasTimeWindow = _chkTimeWindow.Checked;
             element.StartSeconds = (double)_numStart.Value;
             element.EndSeconds = (double)_numEnd.Value;
 
-            if (element.Kind == OverlayElementKind.Image)
+            if (element.Kind == OverlayElementKind.Mask)
+            {
+                ReadMaskPanel(element);
+            }
+            else if (element.Kind == OverlayElementKind.Image)
             {
                 element.RelativeWidth = (double)_numRelativeWidth.Value / 100.0;
                 element.Opacity = (double)_numOpacity.Value / 100.0;
@@ -802,7 +614,7 @@ namespace KtvDownloader.Forms
             else
             {
                 element.Text = _txtText.Text;
-                element.FontFamily = _txtFontFamily.Text;
+                element.FontFamily = _cboFontFamily.Text;
                 element.FontSizePx = (int)_numFontSize.Value;
                 element.BorderWidthPx = (int)_numBorderWidth.Value;
                 element.Shadow = _chkShadow.Checked;
@@ -812,6 +624,7 @@ namespace KtvDownloader.Forms
 
             RefreshElementListText();
             _surface.Invalidate();
+            UpdatePreviewOverlay();
         }
 
         /// <summary>只刷新列表文字，不动选中项（刷新整个列表会把光标位置弄丢）。</summary>
@@ -859,6 +672,7 @@ namespace KtvDownloader.Forms
             preset.ApplyTo(element);
             RefreshPropertyPanel();
             _surface.Invalidate();
+            UpdatePreviewOverlay();
         }
 
         private void OnAddImage(object sender, EventArgs e)
@@ -890,6 +704,7 @@ namespace KtvDownloader.Forms
             _lstElements.SelectedIndex = _working.Elements.Count - 1;
             _surface.SelectedElement = element;
             _surface.Invalidate();
+            UpdatePreviewOverlay();
         }
 
         private void OnDeleteElement(object sender, EventArgs e)
@@ -901,6 +716,8 @@ namespace KtvDownloader.Forms
 
             if (_working.Elements.Count == 0) _surface.SelectedElement = null;
             RefreshElementList();
+            _surface.Invalidate();
+            UpdatePreviewOverlay();
         }
 
         private void OnMoveUp(object sender, EventArgs e)
@@ -993,16 +810,19 @@ namespace KtvDownloader.Forms
         private void MarkCurrentTime(bool start)
         {
             var element = CurrentElement;
-            if (element == null || _currentTimeProvider == null) return;
+            if (element == null || !HasPlaybackClock) return;
 
             double seconds;
             try
             {
-                seconds = _currentTimeProvider();
+                // 修改：使用会话状态而不是 _playbackHost.Visible
+                seconds = _previewPlayer != null && _previewPlayer.IsAvailable && _previewSessionActive
+                    ? _previewPlayer.GetTime() / 1000.0
+                    : _currentTimeProvider();
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "取当前播放位置失败：" + ex.Message, "叠加层设置",
+                MessageBox.Show(this, "取当前播放位置失败：" + ex.Message, "剪辑",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -1025,21 +845,13 @@ namespace KtvDownloader.Forms
             RefreshPropertyPanel();
             RefreshElementListText();
             _surface.Invalidate();
+            UpdatePreviewOverlay();
         }
 
         private void OnOkClick(object sender, EventArgs e)
         {
+            _working.Enabled = true;
             _working.Normalize();
-
-            if (_working.Enabled && _working.BurnOnDownload && _working.Elements.Count == 0)
-            {
-                var answer = MessageBox.Show(this,
-                    "已开启「下载时烧进视频」，但一个元素都没有，这样等于没开。" + Environment.NewLine +
-                    "要继续保存吗？",
-                    "叠加层设置", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-
-                if (answer != DialogResult.Yes) return;
-            }
 
             foreach (var element in _working.Elements)
             {
@@ -1062,18 +874,22 @@ namespace KtvDownloader.Forms
                 if (reason == null) continue;
 
                 MessageBox.Show(this,
-                    string.Format("元素「{0}」{1}，下载时会被跳过。", element.Describe(), reason),
-                    "叠加层设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    string.Format("元素「{0}」{1}，导出时会被跳过。", element.Describe(), reason),
+                    "剪辑", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
 
             if (_store != null && !_store.Save(_working))
             {
                 MessageBox.Show(this,
                     "保存失败：" + _store.LastError + Environment.NewLine +
-                    "配置只在本次运行内生效。",
-                    "叠加层设置", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    "请检查磁盘空间与文件权限，配置未保存，窗口保持打开以便重试。",
+                    "剪辑", MessageBoxButtons.OK, MessageBoxIcon.Error);
 
                 if (_logger != null) _logger.Warn("保存叠加配置失败: " + _store.LastError);
+
+                // 不设置 Saved、不关闭窗口：调用方以 Saved 决定是否重新加载配置，
+                // 保存失败时保持 false，让用户能修正后重试，避免编辑被静默丢弃。
+                return;
             }
 
             Saved = true;
@@ -1108,7 +924,7 @@ namespace KtvDownloader.Forms
         {
             if (_mediaService == null || string.IsNullOrEmpty(_sampleSource) || !File.Exists(_sampleSource))
             {
-                MessageBox.Show(this, "没有可用的样片源。请从预览窗口打开本对话框。",
+                MessageBox.Show(this, "没有可用的样片源。请先在左侧素材库选择一个视频。",
                     "试烧样片", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -1120,9 +936,9 @@ namespace KtvDownloader.Forms
                 return;
             }
 
-            if (!_working.Enabled || _working.GetRenderableElements().Count == 0)
+            if (_working.GetRenderableElements().Count == 0 && !FrameChanges)
             {
-                MessageBox.Show(this, "没有可渲染的元素（总开关关着，或者图片/文字都还没填）。",
+                MessageBox.Show(this, "没有可渲染的元素，比例 / 清晰度也没有改动。",
                     "试烧样片", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -1138,6 +954,8 @@ namespace KtvDownloader.Forms
 
             var progress = new Progress<double>(percent =>
             {
+                // async void 恢复时窗口可能已关闭，控件已释放。
+                if (IsDisposed || _lblSampleResult == null) return;
                 _lblSampleResult.Text = string.Format("正在烧录样片… {0:0}%", percent);
             });
 
@@ -1189,7 +1007,9 @@ namespace KtvDownloader.Forms
             }
             finally
             {
-                _btnSample.Enabled = true;
+                // 关窗后 async void 仍会走到 finally，此时控件已释放，访问会抛 ObjectDisposedException。
+                if (!IsDisposed && _btnSample != null)
+                    _btnSample.Enabled = true;
 
                 if (_sampleCts != null)
                 {
@@ -1226,8 +1046,7 @@ namespace KtvDownloader.Forms
                 var probe = await _mediaService.ProbeAsync(_sampleSource).ConfigureAwait(true);
                 if (IsDisposed || !probe.Usable || !probe.HasVideoSize) return;
 
-                _surface.VideoWidth = probe.VideoWidth;
-                _surface.VideoHeight = probe.VideoHeight;
+                SetSourceSize(probe.DisplayWidth, probe.DisplayHeight, true);
             }
             catch (Exception ex)
             {
@@ -1293,8 +1112,423 @@ namespace KtvDownloader.Forms
 
         #endregion
 
+        private void UpdatePreviewSourceState()
+        {
+            if (_sampleSource != null && File.Exists(_sampleSource))
+                _lblSampleResult.Text = "视频：" + Path.GetFileName(_sampleSource) + "；播放时可查看叠加效果。";
+            else
+                _lblSampleResult.Text = "从左侧素材库选择视频（双击直接播放）；停止后可回到画布拖动调整位置。";
+        }
+
+        private void OnPreviewPlayClick(object sender, EventArgs e)
+        {
+            if (_previewPlayer == null || !_previewPlayer.IsAvailable) return;
+
+            // 判断是否在播放会话中（使用状态变量而不是 _playbackHost.Visible）
+            if (_previewSessionActive)
+            {
+                var state = _previewPlayer.GetState();
+                if (state == 3 || state == 2) // 正在播放或缓冲
+                {
+                    // 暂停播放
+                    _previewPlayer.Pause();
+                    _btnPreviewPlay.Text = "继续";
+                    
+                    // 切换到编辑模式
+                    SwitchToEditModeOnPause();
+                }
+                else if (state == 4 && _isPausedForEdit) // 已暂停且处于编辑模式
+                {
+                    // 从暂停状态恢复播放
+                    _previewPlayer.Resume();
+                    _btnPreviewPlay.Text = "暂停";
+                    _lblSampleResult.Text = "正在播放；叠加层会随进度和时间段实时变化。";
+                    
+                    // 从编辑模式切换回播放模式
+                    SwitchToPlayMode();
+                }
+                else
+                {
+                    // 其他状态（如停止、结束），重新开始播放
+                    StartInlinePreview();
+                }
+                return;
+            }
+
+            // 没有活动会话，开始新的预览
+            if (string.IsNullOrEmpty(_sampleSource) || !File.Exists(_sampleSource))
+            {
+                _lblSampleResult.Text = "请先在左侧素材库选择一个视频。";
+                if (_txtLibrarySearch != null) _lstLibrary.Focus();
+                return;
+            }
+
+            StartInlinePreview();
+        }
+
+        private void StartInlinePreview()
+        {
+            if (_previewPlayer == null || !_previewPlayer.IsAvailable) return;
+            if (string.IsNullOrEmpty(_sampleSource) || !File.Exists(_sampleSource))
+            {
+                _lblSampleResult.Text = "视频文件不存在，请重新选择。";
+                return;
+            }
+
+            _previewVideoSizeKnown = false;
+            _surface.Visible = false;
+            _playbackHost.Visible = true;
+            _playbackHost.BringToFront();
+            _playbackHost.CreateControl();
+            
+            // 设置会话状态
+            _previewSessionActive = true;
+            _isPausedForEdit = false;
+
+            if (!_previewPlayer.AttachToWindow(_playbackHost.Handle))
+            {
+                _playbackHost.Visible = false;
+                _surface.Visible = true;
+                _surface.BringToFront();
+                _lblSampleResult.Text = "无法把视频画面绑定到预览区域。";
+                return;
+            }
+
+            if (!_previewPlayer.Play(_sampleSource))
+            {
+                _playbackHost.Visible = false;
+                _surface.Visible = true;
+                _surface.BringToFront();
+                _lblSampleResult.Text = "播放失败：无法打开所选视频文件。";
+                return;
+            }
+
+            _btnPreviewPlay.Text = "暂停";
+            LayoutPlaybackHost();
+            ApplyPreviewCrop();
+            _trackPreview.Enabled = true;
+            _previewTimer.Start();
+            _lblSampleResult.Text = "正在播放；叠加层会随进度和时间段实时变化。";
+            UpdatePreviewOverlay();
+            RefreshPropertyPanel();
+        }
+
+        /// <summary>
+        /// 暂停时切换到编辑模式：显示设计画布并置于播放宿主之上，允许用户直接拖拽元素。
+        /// </summary>
+        private void SwitchToEditModeOnPause()
+        {
+            if (_previewPlayer == null || !_previewPlayer.IsAvailable) return;
+            
+            // 设置暂停编辑状态
+            _isPausedForEdit = true;
+            
+            // 不隐藏播放宿主，只是把画布叠到上面
+            _surface.Visible = true;
+            _surface.BringToFront();
+            
+            // 设置画布的当前时间，以便正确显示时间窗口
+            var currentTimeSeconds = _previewPlayer.GetTime() / 1000.0;
+            _surface.PreviewTimeSeconds = currentTimeSeconds;
+            _surface.ShowAllWindows = _chkShowAllWindows.Checked;
+            _surface.Invalidate();
+            
+            // 隐藏叠加层窗口（画布可见时不需要分层窗口）
+            if (_previewOverlay != null && _previewOverlay.Visible)
+            {
+                _previewOverlay.Hide();
+            }
+            
+            // 刷新属性面板
+            RefreshPropertyPanel();
+            
+            // 更新标签显示
+            _lblSampleResult.Text = $"已暂停 ({currentTimeSeconds:F1}秒)；可以直接在画面上拖拽元素、调整位置。";
+        }
+
+        /// <summary>
+        /// 从编辑模式切换回播放模式：隐藏画布，继续播放。
+        /// </summary>
+        private void SwitchToPlayMode()
+        {
+            if (_previewPlayer == null || !_previewPlayer.IsAvailable) return;
+            
+            // 清除暂停编辑状态
+            _isPausedForEdit = false;
+            
+            // 隐藏画布，播放宿主已经在底层
+            _surface.Visible = false;
+            
+            // 显示叠加层窗口
+            UpdatePreviewOverlay();
+            
+            // 启动计时器（如果需要）
+            if (_previewTimer != null && !_previewTimer.Enabled)
+            {
+                _previewTimer.Start();
+            }
+        }
+
+        private void OnPreviewStopClick(object sender, EventArgs e)
+        {
+            StopInlinePreview();
+        }
+
+        private void StopInlinePreview()
+        {
+            if (_previewTimer != null) _previewTimer.Stop();
+            if (_previewPlayer != null && _previewPlayer.IsAvailable) _previewPlayer.Stop();
+            StopPreviewOverlay();
+
+            _playbackHost.Visible = false;
+            _surface.Visible = true;
+            _surface.BringToFront();
+            _btnPreviewPlay.Text = "播放";
+            _trackPreview.Enabled = false;
+            _trackPreview.Value = 0;
+            _lblPreviewTime.Text = "00:00 / 00:00";
+            
+            // 重置会话状态
+            _previewSessionActive = false;
+            _isPausedForEdit = false;
+            
+            if (!IsDisposed) UpdatePreviewSourceState();
+            RefreshPropertyPanel();
+        }
+
+        private void OnPreviewSeekMouseDown(object sender, MouseEventArgs e)
+        {
+            _isSeekingPreview = true;
+        }
+
+        private void OnPreviewSeekMouseUp(object sender, MouseEventArgs e)
+        {
+            _isSeekingPreview = false;
+            if (_previewPlayer == null || !_previewPlayer.IsAvailable) return;
+
+            var length = _previewPlayer.GetLength();
+            if (length <= 0) return;
+            
+            var newTime = length * _trackPreview.Value / _trackPreview.Maximum;
+            _previewPlayer.SetTime(newTime);
+            
+            // 在编辑模式下，更新画布的预览时间
+            if (_isPausedForEdit)
+            {
+                _surface.PreviewTimeSeconds = newTime / 1000.0;
+                _surface.Invalidate();
+            }
+            else
+            {
+                UpdatePreviewOverlay();
+            }
+        }
+
+        private void OnPreviewSeekScroll(object sender, EventArgs e)
+        {
+            if (_previewPlayer == null || !_previewPlayer.IsAvailable) return;
+
+            var length = _previewPlayer.GetLength();
+            if (length <= 0) return;
+            var position = length * _trackPreview.Value / _trackPreview.Maximum;
+            _lblPreviewTime.Text = FormatPreviewTime(position) + " / " + FormatPreviewTime(length);
+        }
+
+        private void OnPreviewTimerTick(object sender, EventArgs e)
+        {
+            // 修改：使用会话状态而不是 _playbackHost.Visible
+            if (_previewPlayer == null || !_previewPlayer.IsAvailable || !_previewSessionActive || _isPausedForEdit) return;
+
+            int videoWidth, videoHeight;
+            if (!_previewVideoSizeKnown && _previewPlayer.TryGetVideoSize(out videoWidth, out videoHeight))
+            {
+                SetSourceSize(videoWidth, videoHeight, false);
+                _previewVideoSizeKnown = true;
+            }
+
+            var length = _previewPlayer.GetLength();
+            var position = _previewPlayer.GetTime();
+            if (length > 0)
+            {
+                if (!_isSeekingPreview)
+                {
+                    var value = (int)Math.Max(0, Math.Min(_trackPreview.Maximum,
+                        position * _trackPreview.Maximum / length));
+                    _trackPreview.Value = value;
+                }
+                _lblPreviewTime.Text = FormatPreviewTime(position) + " / " + FormatPreviewTime(length);
+            }
+
+            if (_previewPlayer.IsEnded())
+            {
+                StopInlinePreview();
+                _lblSampleResult.Text = "播放结束；可重新播放或修改叠加层。";
+                return;
+            }
+
+            UpdatePreviewOverlay();
+        }
+
+        private static string FormatPreviewTime(long milliseconds)
+        {
+            var time = TimeSpan.FromMilliseconds(Math.Max(0, milliseconds));
+            return string.Format("{0:00}:{1:00}", (int)time.TotalMinutes, time.Seconds);
+        }
+
+        private void UpdatePreviewOverlay()
+        {
+            // 修改：使用会话状态而不是 _playbackHost.Visible，但排除编辑暂停模式
+            if (!_previewSessionActive || _isPausedForEdit || _previewPlayer == null || !_previewPlayer.IsAvailable) return;
+
+            var renderableElements = _working.GetRenderableElements();
+            var elementCount = renderableElements.Count;
+            // 没有元素时也保留叠加层窗口：播放时视频范围描边仍要显示。
+            if (elementCount == 0 && _surface.VideoBorderWidth <= 0)
+            {
+                if (_previewOverlay != null && !_previewOverlay.IsDisposed && _previewOverlay.Visible)
+                    _previewOverlay.Hide();
+
+                _lblSampleResult.Text = "还没有可预览元素；先添加文字或图片，再播放查看效果。";
+                return;
+            }
+
+            if (_previewOverlay == null || _previewOverlay.IsDisposed)
+            {
+                _previewOverlay = new OverlayLayeredWindow
+                {
+                    Composition = _working,
+                    VideoWidth = _surface.VideoWidth,
+                    VideoHeight = _surface.VideoHeight,
+                    IgnoreCompositionSwitches = true,
+                    KeepAboveNativeVideo = true,
+                    ShowVideoBorder = true
+                };
+                _previewOverlay.Show(this);
+                AttachPreviewOverlayHooks();
+            }
+
+            _previewOverlay.VideoWidth = _surface.VideoWidth;
+            _previewOverlay.VideoHeight = _surface.VideoHeight;
+            // 播放时的描边与画布上的描边用同一组设置（在设计器里改 _surface 的「视频范围」属性即可）。
+            _previewOverlay.VideoBorderColor = _surface.VideoBorderColor;
+            _previewOverlay.VideoBorderWidth = _surface.VideoBorderWidth;
+            _previewOverlay.VideoBorderDashed = _surface.VideoBorderDashed;
+            var currentTimeSeconds = _previewPlayer.GetTime() / 1000.0;
+            _previewOverlay.CurrentTimeSeconds = currentTimeSeconds;
+            _previewOverlay.Redraw();
+            RepositionPreviewOverlay();
+            var activeElementCount = 0;
+            foreach (var element in renderableElements)
+            {
+                if (OverlayGeometry.IsVisibleAt(element, currentTimeSeconds)) activeElementCount++;
+            }
+
+            if (!string.IsNullOrEmpty(_previewOverlay.LastRenderError))
+                _lblSampleResult.Text = "叠加层显示失败：" + _previewOverlay.LastRenderError;
+            else if (!_previewOverlay.Visible)
+                _lblSampleResult.Text = "叠加层窗口未显示；请确认预览区域尺寸有效。";
+            else if (elementCount == 0)
+                _lblSampleResult.Text = "还没有可预览元素；先添加文字或图片，再播放查看效果。";
+            else if (activeElementCount == 0)
+                _lblSampleResult.Text = "当前播放位置没有处于显示时间段的元素（共 " + elementCount + " 个）。";
+            else
+                _lblSampleResult.Text = "叠加预览中（当前 " + activeElementCount + " 个元素，" +
+                    _surface.VideoWidth + "×" + _surface.VideoHeight + "）。";
+        }
+
+        private void AttachPreviewOverlayHooks()
+        {
+            if (_previewHooksAttached) return;
+            _playbackHost.SizeChanged += OnPreviewHostLayoutChanged;
+            Move += OnPreviewHostLayoutChanged;
+            Resize += OnPreviewHostLayoutChanged;
+            _previewHooksAttached = true;
+        }
+
+        private void OnPreviewHostLayoutChanged(object sender, EventArgs e)
+        {
+            RepositionPreviewOverlay();
+        }
+
+        private void RepositionPreviewOverlay()
+        {
+            if (_previewOverlay == null || _previewOverlay.IsDisposed) return;
+            if (WindowState == FormWindowState.Minimized || !Visible)
+            {
+                if (_previewOverlay.Visible) _previewOverlay.Hide();
+                return;
+            }
+            _previewOverlay.Reposition(_playbackHost);
+        }
+
+        private void StopPreviewOverlay()
+        {
+            if (_previewHooksAttached)
+            {
+                _playbackHost.SizeChanged -= OnPreviewHostLayoutChanged;
+                Move -= OnPreviewHostLayoutChanged;
+                Resize -= OnPreviewHostLayoutChanged;
+                _previewHooksAttached = false;
+            }
+
+            if (_previewOverlay == null) return;
+            _previewOverlay.Shutdown();
+            if (!_previewOverlay.IsDisposed) _previewOverlay.Dispose();
+            _previewOverlay = null;
+        }
+
+        protected override async void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+
+            await VlcWarmup.WaitAsync(20000);
+            if (IsDisposed) return;
+
+            if (_logger == null)
+            {
+                _lblSampleResult.Text = "无法初始化预览播放器：日志服务不可用。";
+                return;
+            }
+
+            _previewPlayer = new VlcMediaPlayer(_logger);
+            if (!_previewPlayer.IsAvailable)
+            {
+                _lblSampleResult.Text = "视频预览不可用：" + _previewPlayer.ErrorMessage;
+                _btnPreviewPlay.Enabled = false;
+                _btnPreviewStop.Enabled = false;
+                return;
+            }
+
+            _previewTimer = new System.Windows.Forms.Timer { Interval = 300 };
+            _previewTimer.Tick += OnPreviewTimerTick;
+            _btnPreviewPlay.Enabled = true;
+            _btnPreviewStop.Enabled = true;
+            UpdatePreviewSourceState();
+            RefreshPropertyPanel();
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            if (IsExporting)
+            {
+                var answer = MessageBox.Show(this, "正在导出，关闭窗口会取消剩余的导出。确定关闭吗？",
+                    "剪辑", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (answer != DialogResult.Yes) { e.Cancel = true; return; }
+                CancelExport();
+            }
+
+            StopInlinePreview();
+            if (_previewPlayer != null)
+            {
+                _previewPlayer.Dispose();
+                _previewPlayer = null;
+            }
+            if (_previewTimer != null)
+            {
+                _previewTimer.Dispose();
+                _previewTimer = null;
+            }
+
             if (_sampleCts != null)
             {
                 // 关窗时还在烧样片：先把 ffmpeg 停掉，否则它会继续跑并占着输出文件。

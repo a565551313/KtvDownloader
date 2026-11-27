@@ -173,7 +173,13 @@ namespace KtvDownloader.Infrastructure.Media
         public void Pause()
         {
             if (!IsAvailable) return;
-            try { LibVlcNative.libvlc_media_player_pause(_player); } catch { }
+            try { LibVlcNative.libvlc_media_player_set_pause(_player, 1); } catch { }
+        }
+
+        public void Resume()
+        {
+            if (!IsAvailable) return;
+            try { LibVlcNative.libvlc_media_player_set_pause(_player, 0); } catch { }
         }
 
         public void Stop()
@@ -418,6 +424,84 @@ namespace KtvDownloader.Infrastructure.Media
             }
         }
 
+        /// <summary>
+        /// 按比例居中裁切画面（剪辑窗口「居中裁切」预览用），null = 不裁切。
+        /// 只影响显示，不改文件。
+        /// </summary>
+        public void SetCropGeometry(string ratio)
+        {
+            if (!IsAvailable || _player == IntPtr.Zero) return;
+            try { LibVlcNative.libvlc_video_set_crop_geometry(_player, string.IsNullOrEmpty(ratio) ? null : ratio); }
+            catch (Exception ex) { _logger.Warn("VLC 设置裁切失败: " + ex.Message); }
+        }
+
+        /// <summary>
+        /// 截取当前视频帧并保存到临时文件，返回Bitmap对象
+        /// </summary>
+        public System.Drawing.Bitmap TakeSnapshot()
+        {
+            if (!IsAvailable || _player == IntPtr.Zero)
+            {
+                _logger?.Warn("VLC截图失败：播放器不可用");
+                return null;
+            }
+
+            var tempFile = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".png");
+            try
+            {
+                // 调用libVLC截图函数，宽高传0表示原始尺寸
+                int result = LibVlcNative.libvlc_video_take_snapshot(_player, 0, tempFile, 0, 0);
+                if (result != 0)
+                {
+                    _logger?.Warn($"VLC截图失败：libvlc_video_take_snapshot返回{result}");
+                    return null;
+                }
+
+                // 等待文件生成（libVLC截图是异步的）
+                for (int i = 0; i < 20; i++) // 最多等待2秒
+                {
+                    if (File.Exists(tempFile))
+                    {
+                        // 确保文件可读
+                        try
+                        {
+                            using (var fs = new FileStream(tempFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                            using (var ms = new MemoryStream())
+                            {
+                                fs.CopyTo(ms);
+                                ms.Seek(0, SeekOrigin.Begin);
+                                var bitmap = new System.Drawing.Bitmap(ms);
+                                
+                                // 删除临时文件
+                                try { File.Delete(tempFile); } catch { }
+                                
+                                return bitmap;
+                            }
+                        }
+                        catch (IOException)
+                        {
+                            // 文件可能还在写入中，稍等再试
+                            System.Threading.Thread.Sleep(100);
+                        }
+                    }
+                    else
+                    {
+                        System.Threading.Thread.Sleep(100);
+                    }
+                }
+
+                _logger?.Warn("VLC截图失败：等待超时，文件未生成");
+                return null;
+            }
+            catch (Exception ex)
+            {
+                _logger?.Warn("VLC截图异常: " + ex.Message);
+                // 清理临时文件
+                try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+                return null;
+            }
+        }
+
         /// <summary>媒体总时长（毫秒）。未加载或未知时返回 0。</summary>
         public long GetLength()
         {
@@ -599,6 +683,9 @@ namespace KtvDownloader.Infrastructure.Media
         public static extern void libvlc_media_player_pause(IntPtr player);
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void libvlc_media_player_set_pause(IntPtr player, int doPause);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         public static extern void libvlc_media_player_stop(IntPtr player);
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
@@ -634,6 +721,11 @@ namespace KtvDownloader.Infrastructure.Media
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         public static extern int libvlc_audio_set_channel(IntPtr player, int channel);
 
+        /// <summary>按比例裁切显示（如 "9:16"），传 null 取消裁切。</summary>
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void libvlc_video_set_crop_geometry(
+            IntPtr player, [MarshalAs(UnmanagedType.LPStr)] string geometry);
+
         /// <summary>取视频像素尺寸；0 成功，-1 失败（还没解出视频流时会失败）。</summary>
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         public static extern int libvlc_video_get_size(
@@ -659,5 +751,18 @@ namespace KtvDownloader.Infrastructure.Media
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         public static extern int libvlc_media_player_is_playing(IntPtr player);
+
+        /// <summary>
+        /// 截取当前视频帧并保存到文件
+        /// </summary>
+        /// <param name="player">媒体播放器指针</param>
+        /// <param name="num">视频输出编号（通常为0）</param>
+        /// <param name="path">输出文件路径</param>
+        /// <param name="width">宽度（0表示原始尺寸）</param>
+        /// <param name="height">高度（0表示原始尺寸）</param>
+        /// <returns>0表示成功，非0表示失败</returns>
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        public static extern int libvlc_video_take_snapshot(IntPtr player, uint num, 
+            [MarshalAs(UnmanagedType.LPStr)] string path, uint width, uint height);
     }
 }

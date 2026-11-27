@@ -45,6 +45,180 @@ namespace KtvDownloader.Services
 
         private readonly ILogger _logger;
 
+        /// <summary>批量读写的块大小：一次处理 4MB，再在内存里按加密段切开逐段解密。</summary>
+        private const int BulkBufferSize = 4 * 1024 * 1024;
+
+        /// <summary>
+        /// 边写边解密的流式解密器：把收到的字节一段段喂进来，解密好的明文写进 <see cref="_output"/>。
+        /// <para>
+        /// 下载时直接用它：网络读到多少就喂多少，不再先落一份加密文件再整个读一遍。
+        /// 前 512 字节私有头会被缓存下来解析，<b>不写进输出</b>（和整文件解密的结果逐字节相同）。
+        /// 不是加密 TS（mp3 / .ls / 已解密的 TS）时原样透传。
+        /// </para>
+        /// <para>
+        /// 性能要点：段大小只有几 KB，过去每段都 <c>new byte[]</c> + 单独 Write，一首歌几万次。
+        /// 现在攒满一整段就<b>原地</b> TransformBlock（ECB 无链式状态，输入输出可以是同一个数组），
+        /// 输出走大缓冲的 FileStream，分配和系统调用都降到很少。
+        /// </para>
+        /// </summary>
+        public sealed class StreamingDecryptor : IDisposable
+        {
+            private readonly Stream _output;
+            private readonly byte[] _header = new byte[HeaderSize];
+            private int _headerFilled;
+            private bool _headerParsed;
+
+            private ICryptoTransform _decryptor;
+            private Aes _aes;
+            private byte[] _segment;
+            private int _segmentFilled;
+            private long _segmentIndex;
+            private int _firstEncrypted;
+            private int _interval;
+
+            /// <summary>头部解析后才有值：true = 加密 TS，false = 原样透传。</summary>
+            public bool? IsEncrypted { get; private set; }
+
+            /// <summary>无法解密的原因（未知签名、段大小为 0、不支持的模式）。非 null 时调用方应判失败。</summary>
+            public string Error { get; private set; }
+
+            /// <summary>已写出的明文字节数。</summary>
+            public long BytesWritten { get; private set; }
+
+            public int KeyIndex { get; private set; }
+            public int SegmentSize { get; private set; }
+
+            public StreamingDecryptor(Stream output)
+            {
+                _output = output ?? throw new ArgumentNullException(nameof(output));
+            }
+
+            public void Write(byte[] buffer, int offset, int count)
+            {
+                while (count > 0)
+                {
+                    if (!_headerParsed)
+                    {
+                        var take = Math.Min(count, HeaderSize - _headerFilled);
+                        Buffer.BlockCopy(buffer, offset, _header, _headerFilled, take);
+                        _headerFilled += take;
+                        offset += take;
+                        count -= take;
+
+                        if (_headerFilled < HeaderSize) return;
+                        ParseHeader();
+                        continue;
+                    }
+
+                    if (IsEncrypted != true)
+                    {
+                        WriteOut(buffer, offset, count);
+                        return;
+                    }
+
+                    var need = _segment.Length - _segmentFilled;
+                    if (_segmentFilled == 0 && count >= _segment.Length && !ShouldDecrypt(_segmentIndex, _firstEncrypted, _interval))
+                    {
+                        // 明文段且数据够一整段：直接透传，省一次拷贝。
+                        WriteOut(buffer, offset, _segment.Length);
+                        offset += _segment.Length;
+                        count -= _segment.Length;
+                        _segmentIndex++;
+                        continue;
+                    }
+
+                    var chunk = Math.Min(need, count);
+                    Buffer.BlockCopy(buffer, offset, _segment, _segmentFilled, chunk);
+                    _segmentFilled += chunk;
+                    offset += chunk;
+                    count -= chunk;
+
+                    if (_segmentFilled == _segment.Length) FlushSegment();
+                }
+            }
+
+            /// <summary>输入结束：处理最后不满一段的尾巴。必须调用，否则会丢最后一段。</summary>
+            public void Complete()
+            {
+                if (!_headerParsed)
+                {
+                    // 文件比私有头还短：肯定不是加密 TS，原样写出。
+                    IsEncrypted = false;
+                    _headerParsed = true;
+                    WriteOut(_header, 0, _headerFilled);
+                    _headerFilled = 0;
+                }
+                else if (IsEncrypted == true && _segmentFilled > 0)
+                {
+                    FlushSegment();
+                }
+
+                _output.Flush();
+            }
+
+            private void ParseHeader()
+            {
+                _headerParsed = true;
+
+                var keyTable = ResolveKeyTable(ExtractSignature(_header));
+                if (keyTable == null)
+                {
+                    // 不是已知加密格式：头部也是正文的一部分，原样写出。
+                    IsEncrypted = false;
+                    WriteOut(_header, 0, HeaderSize);
+                    return;
+                }
+
+                IsEncrypted = true;
+                KeyIndex = _header[53] & 0x0F;
+                SegmentSize = _header[452] * 1024;
+                var mode = _header[453];
+                _interval = _header[454];
+                _firstEncrypted = _header[457];
+
+                if (SegmentSize <= 0) { Error = "加密段大小为 0，无法解密"; IsEncrypted = false; return; }
+                if (mode != 0) { Error = "不支持的 Thunder 加密模式: " + mode; IsEncrypted = false; return; }
+
+                _aes = Aes.Create();
+                _aes.Key = HexToBytes(keyTable[KeyIndex]);
+                _aes.Mode = CipherMode.ECB;
+                _aes.Padding = PaddingMode.None;
+                _decryptor = _aes.CreateDecryptor();
+                _segment = new byte[SegmentSize];
+            }
+
+            private void FlushSegment()
+            {
+                var count = _segmentFilled;
+                if (ShouldDecrypt(_segmentIndex, _firstEncrypted, _interval))
+                {
+                    var encryptedLength = count - (count % AesBlockSize);
+                    if (encryptedLength > 0)
+                    {
+                        // ECB 无状态：原地解密（输入输出同一数组），不再每段 new 一个数组。
+                        _decryptor.TransformBlock(_segment, 0, encryptedLength, _segment, 0);
+                    }
+                }
+
+                WriteOut(_segment, 0, count);
+                _segmentFilled = 0;
+                _segmentIndex++;
+            }
+
+            private void WriteOut(byte[] buffer, int offset, int count)
+            {
+                if (count <= 0 || Error != null) return;
+                _output.Write(buffer, offset, count);
+                BytesWritten += count;
+            }
+
+            public void Dispose()
+            {
+                if (_decryptor != null) { _decryptor.Dispose(); _decryptor = null; }
+                if (_aes != null) { _aes.Dispose(); _aes = null; }
+            }
+        }
+
         public TsDecryptService(ILogger logger)
         {
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -185,10 +359,11 @@ namespace KtvDownloader.Services
                 return false;
             }
 
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 using (var input = new FileStream(sourcePath, FileMode.Open, FileAccess.Read,
-                    FileShare.Read, 256 * 1024))
+                    FileShare.Read, BulkBufferSize, FileOptions.SequentialScan))
                 {
                     if (input.Length <= HeaderSize)
                     {
@@ -196,103 +371,57 @@ namespace KtvDownloader.Services
                         return false;
                     }
 
-                    var header = new byte[HeaderSize];
-                    if (!TryReadExactly(input, header, HeaderSize))
-                    {
-                        _logger.Warn("私有头读取不完整，不是加密 TS: " + sourcePath);
-                        return false;
-                    }
-
-                    var signature = ExtractSignature(header);
-
-                    var keyTable = ResolveKeyTable(signature);
-                    if (keyTable == null)
-                    {
-                        _logger.Warn("未知加密签名，无法解密: " + DescribeSignature(signature));
-                        return false;
-                    }
-
-                    var keyIndex = header[53] & 0x0F;
-                    var key = HexToBytes(keyTable[keyIndex]);
-                    var segmentSize = header[452] * 1024;
-                    var mode = header[453];
-                    var interval = header[454];
-                    var firstEncryptedSegment = header[457];
-
-                    if (segmentSize <= 0)
-                    {
-                        _logger.Warn("加密段大小为 0，无法解密");
-                        return false;
-                    }
-
-                    if (mode != 0)
-                    {
-                        _logger.Warn("不支持的 Thunder 加密模式: " + mode);
-                        return false;
-                    }
-
-                    var totalBytes = input.Length - HeaderSize;
-                    var processed = 0L;
+                    var totalBytes = input.Length;
+                    StreamingDecryptor decryptor;
 
                     using (var output = new FileStream(outputPath, FileMode.Create, FileAccess.Write,
-                        FileShare.None, 256 * 1024))
-                    using (var aes = Aes.Create())
+                        FileShare.None, BulkBufferSize, FileOptions.SequentialScan))
+                    using (decryptor = new StreamingDecryptor(output))
                     {
-                        aes.Key = key;
-                        aes.Mode = CipherMode.ECB;
-                        aes.Padding = PaddingMode.None;
+                        // 一次读 4MB，交给流式解密器在内存里按段切开、原地解密。
+                        var buffer = new byte[BulkBufferSize];
+                        long processed = 0;
+                        var lastReportedPercent = -1;
 
-                        using (var decryptor = aes.CreateDecryptor())
+                        while (true)
                         {
-                            var segment = new byte[segmentSize];
-                            long segmentIndex = 0;
-                            var lastReportedPercent = -1;
+                            cancellationToken.ThrowIfCancellationRequested();
 
-                            while (true)
+                            var count = input.Read(buffer, 0, buffer.Length);
+                            if (count <= 0) break;
+
+                            decryptor.Write(buffer, 0, count);
+                            if (decryptor.Error != null) break;
+                            if (decryptor.IsEncrypted == false) break;   // 不是已知加密格式，下面统一处理
+
+                            processed += count;
+                            if (progress != null && totalBytes > 0)
                             {
-                                cancellationToken.ThrowIfCancellationRequested();
-
-                                var count = ReadChunk(input, segment);
-                                if (count <= 0) break;
-
-                                if (ShouldDecrypt(segmentIndex, firstEncryptedSegment, interval))
+                                var percent = (int)(processed * 100 / totalBytes);
+                                if (percent != lastReportedPercent)
                                 {
-                                    var encryptedLength = count - (count % AesBlockSize);
-                                    if (encryptedLength > 0)
-                                    {
-                                        // ECB 无状态，可以反复用同一个 transform 逐段处理。
-                                        var decrypted = new byte[encryptedLength];
-                                        decryptor.TransformBlock(segment, 0, encryptedLength,
-                                            decrypted, 0);
-
-                                        output.Write(decrypted, 0, decrypted.Length);
-                                        if (encryptedLength < count)
-                                            output.Write(segment, encryptedLength, count - encryptedLength);
-                                    }
-                                    else
-                                    {
-                                        output.Write(segment, 0, count);
-                                    }
-                                }
-                                else
-                                {
-                                    output.Write(segment, 0, count);
-                                }
-
-                                processed += count;
-                                segmentIndex++;
-
-                                if (progress != null && totalBytes > 0)
-                                {
-                                    var percent = (int)(processed * 100 / totalBytes);
-                                    if (percent != lastReportedPercent)
-                                    {
-                                        lastReportedPercent = percent;
-                                        progress.Report(percent);
-                                    }
+                                    lastReportedPercent = percent;
+                                    progress.Report(percent);
                                 }
                             }
                         }
+
+                        if (decryptor.Error == null) decryptor.Complete();
+                    }
+
+                    // 输出文件已关闭，这时才能删。
+                    if (decryptor.Error != null)
+                    {
+                        _logger.Warn(decryptor.Error);
+                        SafeDelete(outputPath);
+                        return false;
+                    }
+
+                    if (decryptor.IsEncrypted != true)
+                    {
+                        _logger.Warn("未知加密签名，无法解密: " + DescribeSignature(ReadSignature(sourcePath)));
+                        SafeDelete(outputPath);
+                        return false;
                     }
 
                     var expectedLength = input.Length - HeaderSize;
@@ -309,8 +438,8 @@ namespace KtvDownloader.Services
                         return false;
                     }
 
-                    _logger.Info("TS 解密完成 密钥索引=" + keyIndex + " 段大小=" + segmentSize +
-                                 " 间隔=" + interval + " 首段=" + firstEncryptedSegment);
+                    _logger.Info(string.Format("TS 解密完成 密钥索引={0} 段大小={1} 大小={2:0.0}MB 耗时={3}ms",
+                        decryptor.KeyIndex, decryptor.SegmentSize, actualLength / 1048576.0, watch.ElapsedMilliseconds));
                     return true;
                 }
             }
@@ -325,6 +454,28 @@ namespace KtvDownloader.Services
                 SafeDelete(outputPath);
                 return false;
             }
+        }
+
+        private static byte[] ReadSignature(string path)
+        {
+            try
+            {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    var header = new byte[HeaderSize];
+                    return TryReadExactly(stream, header, HeaderSize) ? ExtractSignature(header) : new byte[SignatureLength];
+                }
+            }
+            catch
+            {
+                return new byte[SignatureLength];
+            }
+        }
+
+        /// <summary>解密结果是不是合法 TS（检查前若干个包的同步字节）。下载时边下边解密用它做最后校验。</summary>
+        public static bool LooksLikeTransportStream(string filePath)
+        {
+            return IsValidTransportStream(filePath);
         }
 
         /// <summary>

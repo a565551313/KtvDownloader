@@ -46,7 +46,18 @@ namespace KtvDownloader.Services
         public static string ToFilterPath(string path)
         {
             if (string.IsNullOrEmpty(path)) return string.Empty;
-            return path.Replace('\\', '/');
+
+            // 反斜杠换正斜杠（ffmpeg Windows 接受）。
+            var result = path.Replace('\\', '/');
+
+            // 关键：Windows 盘符的冒号（C:/...）在 filtergraph 里是参数分隔符，
+            // 必须转义成 C\:/...，否则 fontfile 加载失败、中文渲染成方块。
+            // 实测：fontfile='C:/Windows/Fonts/simhei.ttf' 渲染"中"是 666 像素（字形不全），
+            //       fontfile='C\:/Windows/Fonts/simhei.ttf' 是 745 像素（正确字形）。
+            if (result.Length >= 2 && result[1] == ':')
+                result = result.Substring(0, 1) + "\\:" + result.Substring(2);
+
+            return result;
         }
 
         /// <summary>

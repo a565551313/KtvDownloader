@@ -117,47 +117,34 @@ namespace KtvDownloader.Services
                 if (!Directory.Exists(task.OutputDirectory))
                     Directory.CreateDirectory(task.OutputDirectory);
 
-                // ── 2. 下载原始文件 ──
+                // ── 2+3. 边下载边解密 ──
+                // 网络读到的字节直接喂给流式解密器，硬盘上只落一份明文 TS：
+                // 省掉"先存加密文件 → 整个再读一遍解密 → 删掉"这一整遍磁盘读写，
+                // 也不再有单独的"解密中"阶段。不是加密 TS（mp3 / .ls）时解密器原样透传。
                 var extension = GuessExtension(urlResult.Url, task.Song);
-                var rawPath = Path.Combine(task.OutputDirectory,
+                var workingPath = Path.Combine(task.OutputDirectory,
                     safeBaseName + ".download" + extension);
 
                 SetState(task, DownloadState.Downloading, "开始下载", progress);
 
+                var downloadWatch = System.Diagnostics.Stopwatch.StartNew();
+                var info = new DownloadInfo();   // 每个任务一份：服务是多个并发任务共用的，不能存成字段
                 var downloaded = await DownloadFileAsync(
-                    urlResult.Url, rawPath, task, progress, cancellationToken).ConfigureAwait(false);
+                    urlResult.Url, workingPath, task, info, progress, cancellationToken).ConfigureAwait(false);
 
                 if (!downloaded)
-                    return Fail(task, "下载文件失败", progress);
-
-                // ── 3. 解密（如果是加密 TS）──
-                var workingPath = rawPath;
-                var encrypted = await _decryptService.IsEncryptedAsync(rawPath, cancellationToken)
-                    .ConfigureAwait(false);
-
-                if (encrypted)
                 {
-                    SetState(task, DownloadState.Decrypting, "正在解密", progress);
+                    SafeDelete(workingPath);
+                    return Fail(task, info.DecryptError ?? "下载文件失败", progress);
+                }
 
-                    var decryptedPath = Path.Combine(task.OutputDirectory, safeBaseName + ".decrypted.ts");
-                    var decryptProgress = new Progress<double>(percent =>
-                    {
-                        progress?.Report(new DownloadProgress(
-                            DownloadState.Decrypting, percent > 0 ? (long)percent : 0, 100,
-                            string.Format("解密中 {0:F0}%", percent)));
-                    });
+                _logger.Info(string.Format("下载+解密完成 {0:0.0}MB 耗时 {1}ms 加密={2}",
+                    new FileInfo(workingPath).Length / 1048576.0, downloadWatch.ElapsedMilliseconds, info.Encrypted));
 
-                    var ok = await _decryptService.DecryptAsync(
-                        rawPath, decryptedPath, decryptProgress, cancellationToken).ConfigureAwait(false);
-
-                    if (!ok)
-                    {
-                        SafeDelete(rawPath);
-                        return Fail(task, "解密失败，文件可能不是已知加密格式", progress);
-                    }
-
-                    SafeDelete(rawPath);
-                    workingPath = decryptedPath;
+                if (info.Encrypted && !TsDecryptService.LooksLikeTransportStream(workingPath))
+                {
+                    SafeDelete(workingPath);
+                    return Fail(task, "解密失败，文件可能不是已知加密格式", progress);
                 }
 
                 // ── 4. 转 MP4 / 分离音轨 ──
@@ -207,10 +194,18 @@ namespace KtvDownloader.Services
         /// 下载文件，带自动重试。
         /// CDN 会间歇性返回 502/503 或断连，重试通常就能成功。
         /// </summary>
+        /// <summary>单次下载的结果附加信息（是否加密、解密错误）。</summary>
+        private sealed class DownloadInfo
+        {
+            public bool Encrypted;
+            public string DecryptError;
+        }
+
         private async Task<bool> DownloadFileAsync(
             string url,
             string destinationPath,
             DownloadTask task,
+            DownloadInfo info,
             IProgress<DownloadProgress> progress,
             CancellationToken cancellationToken)
         {
@@ -224,7 +219,7 @@ namespace KtvDownloader.Services
                 }
 
                 return await DownloadFileOnceAsync(
-                    url, destinationPath, task, progress, cancellationToken).ConfigureAwait(false);
+                    url, destinationPath, task, info, progress, cancellationToken).ConfigureAwait(false);
             }, RetryPolicy.DefaultMaxAttempts,
                (attempt, reason) => _logger.Warn(string.Format(
                    "下载失败将重试 原因={0} 第{1}次", reason, attempt)),
@@ -235,6 +230,7 @@ namespace KtvDownloader.Services
             string url,
             string destinationPath,
             DownloadTask task,
+            DownloadInfo info,
             IProgress<DownloadProgress> progress,
             CancellationToken cancellationToken)
         {
@@ -266,9 +262,10 @@ namespace KtvDownloader.Services
 
                     using (var source = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                     using (var destination = new FileStream(destinationPath, FileMode.Create,
-                        FileAccess.Write, FileShare.None, 256 * 1024, useAsync: true))
+                        FileAccess.Write, FileShare.None, 4 * 1024 * 1024, FileOptions.SequentialScan))
+                    using (var decryptor = new TsDecryptService.StreamingDecryptor(destination))
                     {
-                        var buffer = new byte[256 * 1024];
+                        var buffer = new byte[1024 * 1024];
                         long received = 0;
                         var lastPercent = -1;
 
@@ -280,7 +277,14 @@ namespace KtvDownloader.Services
                                 .ConfigureAwait(false);
                             if (read <= 0) break;
 
-                            await destination.WriteAsync(buffer, 0, read, cancellationToken).ConfigureAwait(false);
+                            // 解密是纯 CPU、内存里完成，写盘走 4MB 缓冲，不会拖慢网络读取。
+                            decryptor.Write(buffer, 0, read);
+                            if (decryptor.Error != null)
+                            {
+                                info.DecryptError = "解密失败：" + decryptor.Error;
+                                _logger.Warn(info.DecryptError);
+                                return false;
+                            }
                             received += read;
                             task.BytesReceived = received;
 
@@ -293,8 +297,12 @@ namespace KtvDownloader.Services
                             }
 
                             progress?.Report(new DownloadProgress(
-                                DownloadState.Downloading, received, total, "下载中"));
+                                DownloadState.Downloading, received, total,
+                                decryptor.IsEncrypted == true ? "下载并解密中" : "下载中"));
                         }
+
+                        decryptor.Complete();
+                        info.Encrypted = decryptor.IsEncrypted == true;
                     }
                 }
             }
@@ -316,10 +324,8 @@ namespace KtvDownloader.Services
         {
             var outputDirectory = task.OutputDirectory;
 
-            // ⚠️ 开了烧录就**不能**走"不转码直接改名"这条路：
-            // 那样水印会静默不生效 —— 界面上看不出任何异常，用户拿到手才发现文件是干净的。
-            // 烧录必须重编码，所以强制走 MP4 输出，并把这个覆盖行为记下来。
-            if (!options.ConvertToMp4 && !options.NeedsBurnIn)
+            // 叠加层（水印/文字）已从下载流程中拆出，改由「剪辑」窗口对已下载视频单独导出。
+            if (!options.ConvertToMp4)
             {
                 var finalPath = Path.Combine(outputDirectory,
                     safeBaseName + Path.GetExtension(sourcePath));
@@ -327,21 +333,31 @@ namespace KtvDownloader.Services
                 return finalPath;
             }
 
-            if (!options.ConvertToMp4)
-            {
-                _logger.Warn("已开启叠加层烧录，本次忽略「不转码」设置，输出 MP4");
-                progress?.Report(new DownloadProgress(
-                    DownloadState.Converting, 0, null,
-                    "烧录叠加层需要重编码，本次输出 MP4"));
-            }
-
             if (!_mediaService.IsFfmpegAvailable)
             {
-                _logger.Warn("ffmpeg 不可用，保留原始文件");
+                _logger.Warn("ffmpeg 不可用，保留原始文件（未转码）");
+                progress?.Report(new DownloadProgress(
+                    DownloadState.Converting, 0, null,
+                    "ffmpeg 不可用，未转码，已保留原始文件"));
+
                 var fallback = Path.Combine(outputDirectory,
                     safeBaseName + Path.GetExtension(sourcePath));
                 MoveOver(sourcePath, fallback);
                 return fallback;
+            }
+
+            // 只要音频：MP3 / WAV。音轨处理（原唱/伴奏/各一份）照样生效。
+            if (options.Format == OutputFormat.Mp3 || options.Format == OutputFormat.Wav)
+            {
+                var wav = options.Format == OutputFormat.Wav;
+                progress?.Report(new DownloadProgress(
+                    DownloadState.Converting, 0, null, wav ? "正在导出 WAV" : "正在导出 MP3"));
+
+                var audio = await _mediaService.ExtractAudioAsync(
+                    sourcePath, outputDirectory, safeBaseName, wav, options.Vocal,
+                    options.AudioBitrateKbps, task.Song.Accomp, cancellationToken).ConfigureAwait(false);
+
+                return audio.Length > 0 ? audio[0] : null;
             }
 
             // 分离音轨：产出原唱/伴奏两个文件。
@@ -368,12 +384,8 @@ namespace KtvDownloader.Services
                     _logger.Info("音轨分离产出 " + produced.Length + " 个文件: " +
                                  string.Join(" | ", produced));
 
-                    await ApplyBurnInAsync(produced, options, progress, cancellationToken)
-                        .ConfigureAwait(false);
-
                     // 返回给队列的那一条要稳定：优先原唱版，没有再取伴奏版。
                     // 之前是 produced[0]，顺序取决于枚举实现，界面显示的成品路径会飘。
-                    // 烧录是原地替换（同名），所以这两个路径依然有效。
                     return split.OriginalPath ?? split.AccompanimentPath;
                 }
 
@@ -388,165 +400,7 @@ namespace KtvDownloader.Services
 
             if (!converted) return null;
 
-            await ApplyBurnInAsync(new[] { mp4Path }, options, progress, cancellationToken)
-                .ConfigureAwait(false);
-
             return mp4Path;
-        }
-
-        /// <summary>
-        /// 给已经产出的 MP4 逐个烧录叠加层（原地替换）。
-        /// <para>
-        /// <b>为什么做成后处理，而不是在转码时一次搞定：</b>
-        /// 第一步 TS → MP4 用的是 <c>-c:v copy</c>（视频不重编码，只是换容器），
-        /// 第二步才把视频解码、叠加、重编码一次。两步加起来视频<b>总共只编码一遍</b>，
-        /// 和"一步到位"的耗时一样；而且中间产物的音频已经是 AAC，
-        /// 第二步可以直接 <c>-c:a copy</c>，不会凭空多一代音频损失。
-        /// 更重要的是不用把 SplitVocal 那套音轨/声道逻辑再抄一遍。
-        /// </para>
-        /// <para>
-        /// ⚠️ <b>烧录失败不算下载失败。</b>用户等了几分钟把歌下下来，
-        /// 因为一张水印图被删了就整首丢掉，这个代价不对等。
-        /// 保留没烧录的成品 + 记 WARN + 在进度消息里说清楚，让他自己决定要不要重来。
-        /// </para>
-        /// </summary>
-        private async Task ApplyBurnInAsync(
-            string[] paths,
-            DownloadOptions options,
-            IProgress<DownloadProgress> progress,
-            CancellationToken cancellationToken)
-        {
-            if (paths == null || paths.Length == 0) return;
-            if (!options.NeedsBurnIn) return;
-
-            if (!_mediaService.IsFfmpegAvailable)
-            {
-                _logger.Warn("ffmpeg 不可用，跳过叠加层烧录");
-                return;
-            }
-
-            // SplitBoth 会产出原唱版和伴奏版两个文件，而它们的**视频画面完全相同**
-            // （SplitVocal 的两个抽取路径都是 -c:v copy）。各烧一遍等于把同一段视频
-            // 重编码两次：一首 4 分钟的歌从 1–3 分钟变成 2–6 分钟，画质还多损失一代。
-            // 所以只烧第一个，剩下的把烧好的视频流直接拷过来配上各自的音轨（秒级）。
-            string burnedDonor = null;
-
-            for (var i = 0; i < paths.Length; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var path = paths[i];
-                if (string.IsNullOrEmpty(path) || !File.Exists(path)) continue;
-
-                var index = i;
-                var burnProgress = new Progress<double>(percent =>
-                {
-                    progress?.Report(new DownloadProgress(
-                        DownloadState.Converting, (int)Math.Round(percent), null,
-                        string.Format("正在烧录叠加层 {0}/{1}　{2:0}%",
-                            index + 1, paths.Length, percent)));
-                });
-
-                // 先写到临时文件再换过去：直接写目标文件的话，中途失败会留下一个
-                // 半截的 MP4，把第一步产出的好文件也毁了。
-                var tempPath = path + ".burn.mp4";
-
-                // ── 快路径：已经有一个烧好的同源视频，拷过来就行，不重编码 ──
-                if (burnedDonor != null)
-                {
-                    try
-                    {
-                        var reused = await _mediaService.ReuseBurnedVideoAsync(
-                            burnedDonor, path, tempPath, cancellationToken).ConfigureAwait(false);
-
-                        if (reused)
-                        {
-                            MoveOver(tempPath, path);
-                            _logger.Info("叠加层已复用烧好的视频流: " + path);
-                            progress?.Report(new DownloadProgress(
-                                DownloadState.Converting, 100, null,
-                                string.Format("叠加层已应用 {0}/{1}（复用视频流，未重编码）",
-                                    index + 1, paths.Length)));
-                            continue;
-                        }
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        TryDelete(tempPath);
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.Warn("复用视频流失败，改为重新烧录: " + ex.Message);
-                        TryDelete(tempPath);
-                    }
-
-                    // 复用没成（探测不出来、ffmpeg 报错、文件被占）就掉下去走正常烧录。
-                    // 慢一倍总比拿不到成品好。
-                }
-
-                try
-                {
-                    var result = await _mediaService.BurnInAsync(
-                        path, tempPath, options.Overlay, VocalOption.KeepBoth,
-                        options.AudioBitrateKbps, (IProgress<double>)burnProgress, 0, cancellationToken)
-                        .ConfigureAwait(false);
-
-                    foreach (var warning in result.Warnings) _logger.Warn("叠加层: " + warning);
-
-                    // 警告不能只进日志：字体被兜底替换、某张图读不到被跳过，
-                    // 都意味着成品和用户以为的不一样。挑第一条塞进进度消息，
-                    // 界面上就看得见（全部塞进去会把状态栏挤爆）。
-                    var warningHint = result.Warnings.Count > 0
-                        ? "　⚠ " + result.Warnings[0]
-                        : string.Empty;
-
-                    if (result.NothingToBurn)
-                    {
-                        _logger.Info("叠加层无可渲染元素，保留原文件: " + result.Error);
-                        TryDelete(tempPath);
-                        continue;
-                    }
-
-                    if (!result.Success)
-                    {
-                        _logger.Warn("叠加层烧录失败，保留未烧录的成品: " + result.Error);
-                        progress?.Report(new DownloadProgress(
-                            DownloadState.Converting, 0, null,
-                            "叠加层烧录失败，已保留无水印版本" + warningHint));
-
-                        // ffmpeg 中途失败会留下一个半截的临时文件。不删的话
-                        // 用户的输出目录里会多出 song.mp4.burn.mp4 这种垃圾，
-                        // 而且它可能被曲库扫描当成一首歌捡进去。
-                        TryDelete(tempPath);
-                        continue;
-                    }
-
-                    // 音轨映射交给 BurnIn 内部按源文件实际情况处理，
-                    // 这里只负责把烧好的文件换到位。
-                    MoveOver(tempPath, path);
-                    _logger.Info("叠加层已烧录: " + path);
-
-                    // 这个文件现在带着烧好的视频流，后面同源的几个可以复用它。
-                    if (burnedDonor == null) burnedDonor = path;
-
-                    if (warningHint.Length > 0)
-                    {
-                        progress?.Report(new DownloadProgress(
-                            DownloadState.Converting, 100, null, "叠加层已烧录" + warningHint));
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    TryDelete(tempPath);
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    _logger.Warn("叠加层烧录异常，保留未烧录的成品: " + ex.Message);
-                    TryDelete(tempPath);
-                }
-            }
         }
 
         private void TryDelete(string path)
@@ -642,6 +496,10 @@ namespace KtvDownloader.Services
             }
 
             File.Move(sourcePath, targetPath);
+
+            // 目标路径的内容已被替换：必须让它的 probe 缓存失效，
+            // 否则后续 Probe(targetPath) 会返回覆盖前的分辨率/音轨数。
+            if (_mediaService != null) _mediaService.InvalidateProbe(targetPath);
         }
 
         private static void SafeDelete(string path)

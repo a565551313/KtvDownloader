@@ -54,6 +54,27 @@ namespace KtvDownloader.Models
         /// <summary>停止显示的时刻（秒，相对正片起点，含）。</summary>
         public double EndSeconds { get; set; } = 5;
 
+        /// <summary>
+        /// 按间隔重复出现：在 [开始, 结束] 范围内（没勾「按时段」= 整首），
+        /// 从开始时刻起每隔 <see cref="RepeatIntervalSeconds"/> 秒出现一次，每次停留 <see cref="RepeatStaySeconds"/> 秒。
+        /// 例：每隔 30 秒、停留 5 秒 → 0–5、30–35、60–65 …
+        /// </summary>
+        public bool Repeat { get; set; }
+
+        /// <summary>重复周期（秒，从这一次出现到下一次出现）。</summary>
+        public double RepeatIntervalSeconds { get; set; } = 30;
+
+        /// <summary>每次停留多久（秒）。超过周期时按周期算（等于一直显示）。</summary>
+        public double RepeatStaySeconds { get; set; } = 5;
+
+        // ── 动画 ────────────────────────────────────────────────────
+
+        /// <summary>渐显时长（秒）。每次出现时从透明渐变到正常。0 = 不渐显。</summary>
+        public double FadeInSeconds { get; set; }
+
+        /// <summary>渐隐时长（秒）。每次消失前渐变到透明。0 = 不渐隐。全程显示的元素没有"消失"，忽略。</summary>
+        public double FadeOutSeconds { get; set; }
+
         // ── 图片元素 ────────────────────────────────────────────────
 
         /// <summary>图片路径。建议用带透明通道的 PNG。</summary>
@@ -70,6 +91,17 @@ namespace KtvDownloader.Models
 
         /// <summary>不透明度（0.05–1.0）。1.0 = 完全不透明。</summary>
         public double Opacity { get; set; } = 1.0;
+
+        // ── 遮罩元素 ────────────────────────────────────────────────
+
+        /// <summary>遮罩宽度占画面宽度的比例（0.01–1.0）。1.0 = 横向铺满。</summary>
+        public double MaskWidth { get; set; } = 1.0;
+
+        /// <summary>遮罩高度占画面高度的比例（0.01–1.0）。</summary>
+        public double MaskHeight { get; set; } = 0.12;
+
+        /// <summary>遮罩颜色，形如 <c>#000000</c>。透明度由 <see cref="Opacity"/> 控制。</summary>
+        public string MaskColor { get; set; } = "#000000";
 
         // ── 文本元素 ────────────────────────────────────────────────
 
@@ -105,8 +137,8 @@ namespace KtvDownloader.Models
             if (!Enum.IsDefined(typeof(OverlayAnchor), (int)Anchor)) Anchor = OverlayAnchor.TopRight;
             if (!Enum.IsDefined(typeof(OverlayElementKind), (int)Kind)) Kind = OverlayElementKind.Image;
 
-            MarginX = Clamp(MarginX, 0, 2000);
-            MarginY = Clamp(MarginY, 0, 2000);
+            MarginX = Clamp(MarginX, -2000, 2000);   // 居中方向上是偏移，可为负
+            MarginY = Clamp(MarginY, -2000, 2000);
 
             // 时间窗口：负数、顺序颠倒、长度为零都修正掉。
             if (StartSeconds < 0) StartSeconds = 0;
@@ -118,11 +150,25 @@ namespace KtvDownloader.Models
                 if (EndSeconds - StartSeconds < 0.5) EndSeconds = StartSeconds + 0.5;
             }
 
+            if (double.IsNaN(RepeatIntervalSeconds) || RepeatIntervalSeconds < 0.5) RepeatIntervalSeconds = Repeat ? 0.5 : 30;
+            if (double.IsNaN(RepeatStaySeconds) || RepeatStaySeconds < 0.1) RepeatStaySeconds = 0.1;
+            if (RepeatStaySeconds > RepeatIntervalSeconds) RepeatStaySeconds = RepeatIntervalSeconds;
+            if (double.IsNaN(FadeInSeconds) || FadeInSeconds < 0) FadeInSeconds = 0;
+            if (double.IsNaN(FadeOutSeconds) || FadeOutSeconds < 0) FadeOutSeconds = 0;
+            if (FadeInSeconds > 30) FadeInSeconds = 30;
+            if (FadeOutSeconds > 30) FadeOutSeconds = 30;
+
             if (double.IsNaN(RelativeWidth) || double.IsInfinity(RelativeWidth)) RelativeWidth = 0.15;
             RelativeWidth = ClampDouble(RelativeWidth, 0.02, 0.8);
 
             if (double.IsNaN(Opacity) || double.IsInfinity(Opacity)) Opacity = 1.0;
             Opacity = ClampDouble(Opacity, 0.05, 1.0);
+
+            if (double.IsNaN(MaskWidth) || double.IsInfinity(MaskWidth)) MaskWidth = 1.0;
+            if (double.IsNaN(MaskHeight) || double.IsInfinity(MaskHeight)) MaskHeight = 0.12;
+            MaskWidth = ClampDouble(MaskWidth, 0.01, 1.0);
+            MaskHeight = ClampDouble(MaskHeight, 0.01, 1.0);
+            MaskColor = NormalizeColor(MaskColor, "#000000");
 
             FontSizePx = Clamp(FontSizePx, 8, 400);
             BorderWidthPx = Clamp(BorderWidthPx, 0, 40);
@@ -163,6 +209,8 @@ namespace KtvDownloader.Models
         {
             if (!Visible) return false;
 
+            if (Kind == OverlayElementKind.Mask) return true;
+
             if (Kind == OverlayElementKind.Image)
                 return !string.IsNullOrWhiteSpace(ImagePath);
 
@@ -177,6 +225,8 @@ namespace KtvDownloader.Models
         {
             if (!Visible) return "已关闭";
 
+            if (Kind == OverlayElementKind.Mask) return null;
+
             if (Kind == OverlayElementKind.Image)
                 return string.IsNullOrWhiteSpace(ImagePath) ? "未选择图片" : null;
 
@@ -186,7 +236,11 @@ namespace KtvDownloader.Models
         /// <summary>界面列表里显示的描述文字。</summary>
         public string Describe()
         {
-            var title = Kind == OverlayElementKind.Image
+            var title = Kind == OverlayElementKind.Mask
+                ? (string.IsNullOrWhiteSpace(Name)
+                    ? string.Format(CultureInfo.InvariantCulture, "遮罩 {0:0}%×{1:0}%", MaskWidth * 100, MaskHeight * 100)
+                    : Name)
+                : Kind == OverlayElementKind.Image
                 ? (string.IsNullOrWhiteSpace(Name) ? "图片" : Name)
                 : (string.IsNullOrWhiteSpace(Text)
                     ? (string.IsNullOrWhiteSpace(Name) ? "文字" : Name)
@@ -197,6 +251,9 @@ namespace KtvDownloader.Models
             var time = HasTimeWindow
                 ? string.Format(CultureInfo.InvariantCulture, "{0:0.#}–{1:0.#}s", StartSeconds, EndSeconds)
                 : "全程";
+            if (Repeat)
+                time += string.Format(CultureInfo.InvariantCulture, " 每{0:0.#}s停{1:0.#}s", RepeatIntervalSeconds, RepeatStaySeconds);
+            if (FadeInSeconds > 0 || FadeOutSeconds > 0) time += " 渐变";
 
             return string.Format("{0}　[{1}　{2}]", title, AnchorText(Anchor), time);
         }
@@ -233,9 +290,17 @@ namespace KtvDownloader.Models
                 HasTimeWindow = HasTimeWindow,
                 StartSeconds = StartSeconds,
                 EndSeconds = EndSeconds,
+                Repeat = Repeat,
+                RepeatIntervalSeconds = RepeatIntervalSeconds,
+                RepeatStaySeconds = RepeatStaySeconds,
+                FadeInSeconds = FadeInSeconds,
+                FadeOutSeconds = FadeOutSeconds,
                 ImagePath = ImagePath,
                 RelativeWidth = RelativeWidth,
                 Opacity = Opacity,
+                MaskWidth = MaskWidth,
+                MaskHeight = MaskHeight,
+                MaskColor = MaskColor,
                 Text = Text,
                 FontFamily = FontFamily,
                 FontSizePx = FontSizePx,

@@ -30,6 +30,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- net48 的 System.Net.Http 不在默认引用集里；
+         测试里要用 HttpStatusCode / HttpRequestException 必须显式加。 -->
+    <Reference Include="System.Net.Http" />
+    <!-- 测试要断言 ClipEditorForm / PreviewForm 这类 WinForms 类型，必须引用。 -->
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\KtvDownloader\KtvDownloader.csproj" />
   </ItemGroup>
 

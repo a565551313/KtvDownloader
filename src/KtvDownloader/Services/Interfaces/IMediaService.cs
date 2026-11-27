@@ -32,6 +32,12 @@ namespace KtvDownloader.Services.Interfaces
         Task<MediaProbeResult> ProbeAsync(string filePath, CancellationToken cancellationToken = default(CancellationToken));
 
         /// <summary>
+        /// 让某路径的 <see cref="ProbeAsync"/> 缓存失效。
+        /// 文件被覆盖（如烧录后 MoveOver）后必须调用，否则后续探测会返回旧信息。
+        /// </summary>
+        void InvalidateProbe(string filePath);
+
+        /// <summary>
         /// 烧录叠加层（水印图片 / 文字卡片）并输出 MP4。
         /// <para>
         /// ⚠️ 与 <see cref="ConvertToMp4Async"/> 的代价不是一个量级：那边视频流拷贝、几秒完事，
@@ -80,6 +86,22 @@ namespace KtvDownloader.Services.Interfaces
         /// </para>
         /// </summary>
         /// <param name="accomp">曲库 songs.accomp 字段，1 或 2；未知时传 0 按 1 处理。</param>
+        /// <summary>
+        /// 只导出音频为 MP3 / WAV（主界面「转为」）。按 <paramref name="vocal"/> 选原唱或伴奏：
+        /// 双音轨取对应音轨，单音轨按 <paramref name="accomp"/> 取对应声道；KeepBoth 时取第一条音轨原样输出。
+        /// <c>SplitBoth</c> 会产出 <c>-原唱</c> / <c>-伴奏</c> 两个文件。
+        /// </summary>
+        /// <returns>产出的文件；失败返回空数组。</returns>
+        Task<string[]> ExtractAudioAsync(
+            string source,
+            string outputDirectory,
+            string baseFileName,
+            bool wav,
+            VocalOption vocal,
+            int audioBitrateKbps,
+            int accomp,
+            CancellationToken cancellationToken = default(CancellationToken));
+
         Task<SplitResult> SplitVocalAsync(
             string sourceTs,
             string outputDirectory,

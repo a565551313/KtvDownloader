@@ -169,6 +169,43 @@ namespace KtvDownloader.Services
             return builder.ToString();
         }
 
+        /// <summary>
+        /// 只导出音频（主界面「转为」选 MP3 / WAV）。
+        /// <para>
+        /// <paramref name="trackIndex"/> 选第几条音轨（双音轨 TS：0=原唱，1=伴奏）；
+        /// <paramref name="panFilter"/> 非空时用 pan 滤镜取单声道（老式单音轨左右声道区分原唱/伴奏）。
+        /// MP3 用 libmp3lame 按码率编码；WAV 用 16 位 PCM。都转成双声道。
+        /// </para>
+        /// </summary>
+        public static string BuildExtractAudioArguments(
+            string source,
+            string output,
+            bool wav,
+            int trackIndex,
+            string panFilter,
+            int audioBitrateKbps)
+        {
+            var builder = new StringBuilder();
+            builder.Append("-y -hide_banner -i ").Append(Quote(source));
+            builder.Append(" -vn -map 0:a:").Append(Math.Max(0, trackIndex).ToString(CultureInfo.InvariantCulture));
+
+            if (!string.IsNullOrWhiteSpace(panFilter)) builder.Append(" -af ").Append(Quote(panFilter));
+
+            if (wav)
+            {
+                builder.Append(" -c:a pcm_s16le -ar 44100 -ac 2");
+            }
+            else
+            {
+                builder.Append(" -c:a libmp3lame -b:a ")
+                       .Append(ClampBitrate(Math.Max(audioBitrateKbps, 192)).ToString(CultureInfo.InvariantCulture))
+                       .Append("k -ar 44100 -ac 2");
+            }
+
+            builder.Append(' ').Append(Quote(output));
+            return builder.ToString();
+        }
+
         /// <summary>按音轨索引提取一条音轨（双音轨 TS 的原唱/伴奏分离）。</summary>
         public static string BuildExtractTrackArguments(
             string source,
@@ -234,15 +271,63 @@ namespace KtvDownloader.Services
             var head = "-c:v " + name;
 
             if (name.EndsWith("_nvenc", StringComparison.Ordinal))
-                return head + " -preset " + preset + " -cq " + quality;
+                return head + " -preset " + MapHardwarePreset(preset) + " -cq " + quality;
 
             if (name.EndsWith("_qsv", StringComparison.Ordinal))
-                return head + " -preset " + preset + " -global_quality " + quality;
+                return head + " -preset " + MapHardwarePreset(preset) + " -global_quality " + quality;
 
             if (FfmpegFilterText.IsHardwareEncoder(name))
                 return head;   // amf / videotoolbox / mf：不猜参数，用编码器默认值
 
             return head + " -preset " + preset + " -crf " + quality;
+        }
+
+        /// <summary>
+        /// 把 libx264 风格的 preset 映射成硬件编码器能接受的档次。
+        /// <para>
+        /// OverlayComposition 的默认 preset 是 "veryfast"（软编名字），
+        /// 而 nvenc / qsv 不认这个名字。
+        /// <b>关键</b>：本程序自带的 ffmpeg 4.2.2 是老版 nvenc，只认
+        /// default/slow/medium/fast/hp/hq/bd/ll/llhq/llhp，<b>不认 p1-p7</b>
+        /// （那是 5.x+ 才有的新语法，传 p2 会报 "Undefined constant in 'p2'"）。
+        /// 所以这里映射到双方都兼容的老名字。
+        /// </para>
+        /// </summary>
+        internal static string MapHardwarePreset(string preset)
+        {
+            var value = (preset ?? string.Empty).Trim().ToLowerInvariant();
+            switch (value)
+            {
+                case "ultrafast":
+                case "superfast":
+                case "veryfast":
+                case "faster":
+                    return "fast";
+
+                case "fast":
+                case "medium":
+                    return "medium";
+
+                case "slow":
+                case "slower":
+                case "veryslow":
+                    return "slow";
+
+                default:
+                    // 已经是硬件编码器认识的名字，原样返回；未知值给 medium。
+                    if (value == "default" || value == "hp" || value == "hq" ||
+                        value == "bd" || value == "ll" || value == "llhq" ||
+                        value == "llhp" || value == "slow" || value == "medium" ||
+                        value == "fast")
+                        return value;
+                    // 兼容新版传进来的 p1-p7，也降级成老版认识的名字。
+                    if (System.Text.RegularExpressions.Regex.IsMatch(value, @"^p[1-7]$"))
+                    {
+                        var level = value[1] - '0';
+                        return level <= 3 ? "fast" : (level <= 5 ? "medium" : "slow");
+                    }
+                    return "medium";
+            }
         }
 
         /// <summary>

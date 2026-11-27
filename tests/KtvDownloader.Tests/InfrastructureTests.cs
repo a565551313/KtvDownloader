@@ -58,7 +58,14 @@ namespace KtvDownloader.Tests
         private static string ReadAll(string directory)
         {
             var file = TodayFile(directory);
-            return File.Exists(file) ? File.ReadAllText(file) : string.Empty;
+            if (!File.Exists(file)) return string.Empty;
+            // logger 持有 FileShare.ReadWrite 句柄，读取时必须同样允许共享写，
+            // 否则 File.ReadAllText 默认的 FileShare.Read 会撞上"文件正由另一进程使用"。
+            using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var reader = new StreamReader(stream))
+            {
+                return reader.ReadToEnd();
+            }
         }
 
         [TestMethod]
@@ -230,15 +237,26 @@ namespace KtvDownloader.Tests
         public void 目录不可用时_日志失败不影响主流程()
         {
             // 日志绝不能把程序带崩：目录建不出来就退化成只写 Debug 输出，调用方感知不到异常。
-            // '<' '>' '|' 在 Windows 上是非法路径字符，CreateDirectory 一定失败。
-            var logger = new FileLogger(
-                Path.Combine(Path.GetTempPath(), "ktvdl<>|invalid-" + Guid.NewGuid().ToString("N")),
-                14, LogLevel.Debug);
+            // 注意：不能把 <>| 放进路径——Path.Combine 自己就会先抛 ArgumentException，
+            // 那测的是 .NET 的路径校验，不是 FileLogger 的容错。
+            // 正确做法：先造一个"文件"，再把它当目录传给 FileLogger，CreateDirectory 必然失败。
+            var blocker = Path.Combine(
+                Path.GetTempPath(), "ktvdl-blocker-" + Guid.NewGuid().ToString("N") + ".tmp");
+            System.IO.File.WriteAllText(blocker, "not a directory");
 
-            logger.Info("随便写点什么");
-            logger.Warn("再写一条");
-            logger.Flush();
-            logger.Dispose();
+            try
+            {
+                var logger = new FileLogger(blocker, 14, LogLevel.Debug);
+
+                logger.Info("随便写点什么");
+                logger.Warn("再写一条");
+                logger.Flush();
+                logger.Dispose();
+            }
+            finally
+            {
+                System.IO.File.Delete(blocker);
+            }
         }
 
         [TestMethod]

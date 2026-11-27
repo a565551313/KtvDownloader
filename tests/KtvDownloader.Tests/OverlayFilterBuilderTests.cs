@@ -222,11 +222,14 @@ namespace KtvDownloader.Tests
 
             Assert.IsFalse(plan.IsEmpty);
 
-            // 文本不进命令行，落到临时文件里由 ffmpeg 读 —— 少一层转义就少一类 bug。
-            Assert.AreEqual(1, plan.TextFiles.Count);
-            Assert.AreEqual("欢迎光临", plan.TextFiles[0].Content);
-            Assert.IsTrue(plan.FilterComplex.Contains("textfile='C:/temp/overlay-text-0.txt'"),
-                "textfile 不对：" + plan.FilterComplex);
+            // 本机 ffmpeg 4.2.2 构建单独用 textfile= 会报
+            // "Both text and text file provided"，所以文本内联进 text=，
+            // 由 QuoteFilterValue 负责转义。不再走临时文件。
+            Assert.AreEqual(0, plan.TextFiles.Count);
+            Assert.IsTrue(plan.FilterComplex.Contains("text='欢迎光临'"),
+                "text 不对：" + plan.FilterComplex);
+            Assert.IsFalse(plan.FilterComplex.Contains("textfile="),
+                "不应再使用 textfile：" + plan.FilterComplex);
 
             // 没有 expansion=none 的话，用户写一句"进度 %{n}"会被渲染成乱七八糟的数字。
             Assert.IsTrue(plan.FilterComplex.Contains("expansion=none"),
@@ -239,7 +242,7 @@ namespace KtvDownloader.Tests
             var plan = OverlayFilterBuilder.Build(Composition(Card()), 1280, 720, new StubAssets());
 
             // 反斜杠在滤镜语法里是转义符，必须换成正斜杠（ffmpeg 在 Windows 上完全接受）。
-            Assert.IsTrue(plan.FilterComplex.Contains("fontfile='C:/Windows/Fonts/simhei.ttf'"),
+            Assert.IsTrue(plan.FilterComplex.Contains("fontfile='C\\:/Windows/Fonts/simhei.ttf'"),
                 "fontfile 不对：" + plan.FilterComplex);
 
             Assert.IsTrue(plan.FilterComplex.Contains("fontcolor=0x1E90FF"),
@@ -267,8 +270,8 @@ namespace KtvDownloader.Tests
         {
             var plan = OverlayFilterBuilder.Build(Composition(Card()), 1280, 720, new StubAssets());
 
-            // 文字渲染后的宽高只有 libfreetype 知道，必须交给 ffmpeg 用 main_w/w 算。
-            Assert.IsTrue(plan.FilterComplex.Contains("x=(main_w-w)/2"),
+            // 文字渲染后的宽高只有 libfreetype 知道，drawtext 里必须用 text_w（w 是视频宽）。
+            Assert.IsTrue(plan.FilterComplex.Contains("x=(main_w-text_w)/2"),
                 "水平居中表达式不对：" + plan.FilterComplex);
         }
 
@@ -401,7 +404,36 @@ namespace KtvDownloader.Tests
 
             var plan = OverlayFilterBuilder.Build(Composition(element), 1280, 720, new StubAssets());
 
-            Assert.AreEqual("第一行\n第二行", plan.TextFiles[0].Content);
+            // 换行内联在 text= 里，必须是 LF（CR 会破坏 filtergraph 解析）。
+            Assert.IsTrue(plan.FilterComplex.Contains("第一行\n第二行"),
+                "换行未规范化：" + plan.FilterComplex);
+            Assert.IsFalse(plan.FilterComplex.Contains("\r"),
+                "不应残留 CR：" + plan.FilterComplex);
         }
+        [TestMethod]
+        public void 烧录滤镜_SAR归一化不能产生双分号()
+        {
+            // 回归：归一化节点末尾带 ';'，元素循环又补一个，
+            // 生成 "...[vbase];;[vbase]drawtext..."，ffmpeg 报 No such filter。
+            var comp = new OverlayComposition();
+            comp.Enabled = true;
+            comp.Elements.Add(new OverlayElement
+            {
+                Kind = OverlayElementKind.Text,
+                Text = "欢迎光临",
+                FontFamily = "SimHei",
+                Anchor = OverlayAnchor.TopCenter
+            });
+
+            var plan = OverlayFilterBuilder.Build(comp, 854, 480, new StubAssets(), 32, 27);
+
+            Assert.IsFalse(plan.IsEmpty, "有元素时不该为空");
+            Assert.IsTrue(plan.NormalizeToSquarePixels, "SAR≠1 应触发归一化");
+            StringAssert.Contains(plan.FilterComplex, "setsar=1[vbase]");
+            Assert.IsFalse(plan.FilterComplex.Contains(";;"),
+                "滤镜串不能有空滤镜：" + plan.FilterComplex);
+        }
+
+
     }
 }

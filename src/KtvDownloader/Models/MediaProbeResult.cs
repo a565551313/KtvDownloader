@@ -39,6 +39,33 @@ namespace KtvDownloader.Models
         /// <summary>视频高（像素）。未知为 0。</summary>
         public int VideoHeight { get; set; }
 
+        /// <summary>
+        /// 像素宽高比（Sample Aspect Ratio）的分子。
+        /// 例如 720x480 的 DVD 视频 SAR=32:27，播放器按 32/27 把画面横向放大显示成 16:9。
+        /// 未知/方形像素为 1。
+        /// </summary>
+        public int SampleAspectWidth { get; set; } = 1;
+
+        /// <summary>像素宽高比的分母。未知/方形像素为 1。</summary>
+        public int SampleAspectHeight { get; set; } = 1;
+
+        /// <summary>
+        /// 显示宽（方形像素空间）。叠加层的坐标/字号必须以它为基准，
+        /// 否则在 SAR≠1 的片源上文字和图片会被横向拉伸。
+        /// </summary>
+        public int DisplayWidth
+        {
+            get
+            {
+                if (VideoWidth <= 0 || SampleAspectWidth <= 0 || SampleAspectHeight <= 0)
+                    return VideoWidth;
+                return (int)System.Math.Round(VideoWidth * (double)SampleAspectWidth / SampleAspectHeight);
+            }
+        }
+
+        /// <summary>显示高（方形像素空间）。SAR 只影响宽度，高度不变。</summary>
+        public int DisplayHeight => VideoHeight;
+
         /// <summary>总时长（秒）。未知为 0。</summary>
         public double DurationSeconds { get; set; }
 

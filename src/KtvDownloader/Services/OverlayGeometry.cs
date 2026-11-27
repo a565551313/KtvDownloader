@@ -111,8 +111,12 @@ namespace KtvDownloader.Services
             var vw = videoWidth > 0 ? videoWidth : 1280;
             var vh = videoHeight > 0 ? videoHeight : 720;
 
-            var mx = ScaleForVideo(Math.Max(0, marginXAt720p), vh);
-            var my = ScaleForVideo(Math.Max(0, marginYAt720p), vh);
+            // 靠边的方向：边距 = 离那条边的距离（不能为负）。
+            // 居中的方向：边距 = 偏离中心的偏移（可正可负），否则居中锚点下调数值毫无效果。
+            var mx = ScaleForVideo(marginXAt720p, vh);
+            var my = ScaleForVideo(marginYAt720p, vh);
+            var ex = Math.Max(0, mx);
+            var ey = Math.Max(0, my);
 
             int x;
             switch (anchor)
@@ -120,17 +124,17 @@ namespace KtvDownloader.Services
                 case OverlayAnchor.TopLeft:
                 case OverlayAnchor.MiddleLeft:
                 case OverlayAnchor.BottomLeft:
-                    x = mx;
+                    x = ex;
                     break;
 
                 case OverlayAnchor.TopCenter:
                 case OverlayAnchor.Center:
                 case OverlayAnchor.BottomCenter:
-                    x = (vw - elementWidth) / 2;
+                    x = (vw - elementWidth) / 2 + mx;
                     break;
 
                 default:
-                    x = vw - elementWidth - mx;
+                    x = vw - elementWidth - ex;
                     break;
             }
 
@@ -140,17 +144,17 @@ namespace KtvDownloader.Services
                 case OverlayAnchor.TopLeft:
                 case OverlayAnchor.TopCenter:
                 case OverlayAnchor.TopRight:
-                    y = my;
+                    y = ey;
                     break;
 
                 case OverlayAnchor.MiddleLeft:
                 case OverlayAnchor.Center:
                 case OverlayAnchor.MiddleRight:
-                    y = (vh - elementHeight) / 2;
+                    y = (vh - elementHeight) / 2 + my;
                     break;
 
                 default:
-                    y = vh - elementHeight - my;
+                    y = vh - elementHeight - ey;
                     break;
             }
 
@@ -159,6 +163,22 @@ namespace KtvDownloader.Services
             y = Clamp(y, 0, Math.Max(0, vh - elementHeight));
 
             return new OverlayRect(x, y, Math.Max(1, elementWidth), Math.Max(1, elementHeight));
+        }
+
+        /// <summary>
+        /// 遮罩元素在指定画面上的最终矩形。宽高按画面比例算，位置走同一套锚点+边距。
+        /// 预览（GDI+）与导出（ffmpeg drawbox）都调这个，两边像素完全一致。
+        /// </summary>
+        public static OverlayRect ResolveMaskRect(OverlayElement element, int videoWidth, int videoHeight)
+        {
+            if (element == null) return new OverlayRect(0, 0, 1, 1);
+
+            var vw = videoWidth > 0 ? videoWidth : 1280;
+            var vh = videoHeight > 0 ? videoHeight : 720;
+            var w = Math.Max(1, (int)Math.Round(vw * element.MaskWidth));
+            var h = Math.Max(1, (int)Math.Round(vh * element.MaskHeight));
+
+            return ResolveRect(element.Anchor, element.MarginX, element.MarginY, vw, vh, Math.Min(w, vw), Math.Min(h, vh));
         }
 
         /// <summary>
@@ -196,7 +216,10 @@ namespace KtvDownloader.Services
         public static string BuildTextPositionExpression(
             OverlayAnchor anchor, int marginAt720p, int videoHeight, bool horizontal)
         {
-            var margin = ScaleForVideo(Math.Max(0, marginAt720p), videoHeight);
+            var offset = ScaleForVideo(marginAt720p, videoHeight);
+            var centerOffset = offset == 0 ? string.Empty
+                : (offset > 0 ? "+" : "-") + Math.Abs(offset).ToString(CultureInfo.InvariantCulture);
+            var margin = Math.Max(0, offset);
             var m = margin.ToString(CultureInfo.InvariantCulture);
 
             if (horizontal)
@@ -208,13 +231,16 @@ namespace KtvDownloader.Services
                     case OverlayAnchor.BottomLeft:
                         return m;
 
+                    // 注意：drawtext 表达式里 w/h 是【视频】宽高，
+                    // 文本宽高必须用 text_w/text_h（别名 tw/th），
+                    // 否则 (main_w-w)/2 恒为 0、main_w-w-m 恒等于 -m，文字会贴边或跑出画面。
                     case OverlayAnchor.TopCenter:
                     case OverlayAnchor.Center:
                     case OverlayAnchor.BottomCenter:
-                        return "(main_w-w)/2";
+                        return "(main_w-text_w)/2" + centerOffset;
 
                     default:
-                        return margin == 0 ? "main_w-w" : "main_w-w-" + m;
+                        return margin == 0 ? "main_w-text_w" : "main_w-text_w-" + m;
                 }
             }
 
@@ -225,13 +251,14 @@ namespace KtvDownloader.Services
                 case OverlayAnchor.TopRight:
                     return m;
 
+                // 同上：垂直方向的文本高度必须用 text_h，不能用 h（那是视频高度）。
                 case OverlayAnchor.MiddleLeft:
                 case OverlayAnchor.Center:
                 case OverlayAnchor.MiddleRight:
-                    return "(main_h-h)/2";
+                    return "(main_h-text_h)/2" + centerOffset;
 
                 default:
-                    return margin == 0 ? "main_h-h" : "main_h-h-" + m;
+                    return margin == 0 ? "main_h-text_h" : "main_h-text_h-" + m;
             }
         }
 
@@ -241,10 +268,100 @@ namespace KtvDownloader.Services
         /// </summary>
         public static bool IsVisibleAt(OverlayElement element, double timeSeconds)
         {
-            if (element == null || !element.Visible) return false;
-            if (!element.HasTimeWindow) return true;
+            return VisibilityAlphaAt(element, timeSeconds) > 0;
+        }
 
-            return timeSeconds >= element.StartSeconds && timeSeconds <= element.EndSeconds;
+        /// <summary>
+        /// 这一次"出现"的起止时刻（秒）。不在任何一次出现里返回 false。
+        /// <para>
+        /// 范围：勾了「按时段」是 [开始, 结束]，否则是整首（0 ~ 无穷）。
+        /// 勾了「按间隔」时，范围内从起点开始每隔 interval 秒出现一次、停留 stay 秒。
+        /// </para>
+        /// </summary>
+        public static bool TryGetOccurrence(OverlayElement element, double t, out double start, out double end)
+        {
+            start = 0;
+            end = double.PositiveInfinity;
+            if (element == null) return false;
+
+            var rangeStart = element.HasTimeWindow ? element.StartSeconds : 0;
+            var rangeEnd = element.HasTimeWindow ? element.EndSeconds : double.PositiveInfinity;
+            if (t < rangeStart || t > rangeEnd) return false;
+
+            if (!element.Repeat)
+            {
+                start = rangeStart;
+                end = rangeEnd;
+                return true;
+            }
+
+            var interval = Math.Max(0.5, element.RepeatIntervalSeconds);
+            var stay = Math.Min(interval, Math.Max(0.1, element.RepeatStaySeconds));
+            var k = Math.Floor((t - rangeStart) / interval);
+            start = rangeStart + k * interval;
+            end = Math.Min(start + stay, rangeEnd);
+            return t <= end;
+        }
+
+        /// <summary>
+        /// 某时刻的显示强度 0~1：0 = 不显示，1 = 正常。渐显 / 渐隐期间线性过渡。
+        /// 预览（GDI+）用它乘到透明度上；导出端用 <see cref="BuildEnableExpression"/> /
+        /// <see cref="BuildAlphaExpression"/> 生成同样的时间曲线。
+        /// </summary>
+        public static double VisibilityAlphaAt(OverlayElement element, double t)
+        {
+            if (element == null || !element.Visible) return 0;
+
+            double start, end;
+            if (!TryGetOccurrence(element, t, out start, out end)) return 0;
+
+            var alpha = 1.0;
+            var length = end - start;
+            var fadeIn = Math.Min(element.FadeInSeconds, length / (element.FadeOutSeconds > 0 && !double.IsInfinity(end) ? 2 : 1));
+            var fadeOut = double.IsInfinity(end) ? 0 : Math.Min(element.FadeOutSeconds, length / (fadeIn > 0 ? 2 : 1));
+
+            if (fadeIn > 0 && t < start + fadeIn) alpha = Math.Min(alpha, (t - start) / fadeIn);
+            if (fadeOut > 0 && t > end - fadeOut) alpha = Math.Min(alpha, (end - t) / fadeOut);
+            return Math.Max(0, Math.Min(1, alpha));
+        }
+
+        /// <summary>
+        /// 生成 ffmpeg 的透明度时间表达式（0~1），给 <c>drawtext alpha=</c> / <c>geq</c> 用；没有渐变时返回 null。
+        /// 用的是导出时间 <c>t</c>，和 <see cref="VisibilityAlphaAt"/> 是同一条曲线。
+        /// </summary>
+        public static string BuildAlphaExpression(OverlayElement element)
+        {
+            if (element == null || (element.FadeInSeconds <= 0 && element.FadeOutSeconds <= 0)) return null;
+
+            var inv = CultureInfo.InvariantCulture;
+            var rangeStart = element.HasTimeWindow ? element.StartSeconds : 0;
+            var hasEnd = element.HasTimeWindow || element.Repeat;
+
+            // 当前这次出现的起点 s、终点 e（表达式）
+            string s, e;
+            if (element.Repeat)
+            {
+                var interval = Math.Max(0.5, element.RepeatIntervalSeconds);
+                var stay = Math.Min(interval, Math.Max(0.1, element.RepeatStaySeconds));
+                s = string.Format(inv, "({0:0.###}+floor((t-{0:0.###})/{1:0.###})*{1:0.###})", rangeStart, interval);
+                e = element.HasTimeWindow
+                    ? string.Format(inv, "min({0}+{1:0.###},{2:0.###})", s, stay, element.EndSeconds)
+                    : string.Format(inv, "({0}+{1:0.###})", s, stay);
+            }
+            else
+            {
+                s = rangeStart.ToString("0.###", inv);
+                e = element.HasTimeWindow ? element.EndSeconds.ToString("0.###", inv) : null;
+            }
+
+            var parts = new System.Collections.Generic.List<string>();
+            if (element.FadeInSeconds > 0)
+                parts.Add(string.Format(inv, "clip((t-{0})/{1:0.###},0,1)", s, element.FadeInSeconds));
+            if (element.FadeOutSeconds > 0 && hasEnd && e != null)
+                parts.Add(string.Format(inv, "clip(({0}-t)/{1:0.###},0,1)", e, element.FadeOutSeconds));
+
+            if (parts.Count == 0) return null;
+            return parts.Count == 1 ? parts[0] : "min(" + parts[0] + "," + parts[1] + ")";
         }
 
         /// <summary>
@@ -256,7 +373,21 @@ namespace KtvDownloader.Services
         /// </summary>
         public static string BuildEnableExpression(OverlayElement element)
         {
-            if (element == null || !element.HasTimeWindow) return null;
+            if (element == null) return null;
+
+            if (element.Repeat)
+            {
+                var inv = CultureInfo.InvariantCulture;
+                var rangeStart = element.HasTimeWindow ? element.StartSeconds : 0;
+                var interval = Math.Max(0.5, element.RepeatIntervalSeconds);
+                var stay = Math.Min(interval, Math.Max(0.1, element.RepeatStaySeconds));
+                var cycle = string.Format(inv, "gte(t,{0:0.###})*lte(mod(t-{0:0.###},{1:0.###}),{2:0.###})", rangeStart, interval, stay);
+                return element.HasTimeWindow
+                    ? string.Format(inv, "{0}*lte(t,{1:0.###})", cycle, element.EndSeconds)
+                    : cycle;
+            }
+
+            if (!element.HasTimeWindow) return null;
 
             var start = element.StartSeconds;
             var end = element.EndSeconds;
@@ -326,9 +457,11 @@ namespace KtvDownloader.Services
             // 边距换算回 720p 基准（ScaleForVideo 用的是 videoHeight，两个轴都一样）。
             if (horizontal < 0) element.MarginX = Math.Max(0, UnscaleFromVideo(x, vh));
             else if (horizontal > 0) element.MarginX = Math.Max(0, UnscaleFromVideo(vw - elementWidth - x, vh));
+            else element.MarginX = UnscaleFromVideo(x - (vw - elementWidth) / 2, vh);   // 居中：存偏离中心的偏移
 
             if (vertical < 0) element.MarginY = Math.Max(0, UnscaleFromVideo(y, vh));
             else if (vertical > 0) element.MarginY = Math.Max(0, UnscaleFromVideo(vh - elementHeight - y, vh));
+            else element.MarginY = UnscaleFromVideo(y - (vh - elementHeight) / 2, vh);
 
             element.Normalize();
         }

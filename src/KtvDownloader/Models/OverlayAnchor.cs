@@ -46,6 +46,30 @@ namespace KtvDownloader.Models
         Image = 0,
 
         /// <summary>文本卡片。</summary>
-        Text = 1
+        Text = 1,
+
+        /// <summary>遮罩：一块纯色矩形（公告条、标题牌的底板），可设宽高与不透明度。</summary>
+        Mask = 2
+    }
+
+    /// <summary>导出画面比例。</summary>
+    public enum OutputAspect
+    {
+        /// <summary>保持源视频比例。</summary>
+        Original = 0,
+        Ratio4x3 = 1,
+        Ratio3x4 = 2,
+        Ratio16x9 = 3,
+        Ratio9x16 = 4
+    }
+
+    /// <summary>源比例与目标比例不一致时的处理方式。</summary>
+    public enum OutputFit
+    {
+        /// <summary>完整保留画面，空出的部分填黑边。</summary>
+        Pad = 0,
+
+        /// <summary>画面铺满，超出部分居中裁掉。</summary>
+        Crop = 1
     }
 }

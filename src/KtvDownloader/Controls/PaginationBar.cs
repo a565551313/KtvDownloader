@@ -46,6 +46,9 @@ namespace KtvDownloader.Controls
         /// <summary>每页条数。</summary>
         public int PageSize => _pageSize;
 
+        /// <summary>当前结果总条数（用于切换模式时保存/恢复分页状态）。</summary>
+        public int TotalCount => _totalCount;
+
         public PaginationBar()
         {
             InitializeControls();

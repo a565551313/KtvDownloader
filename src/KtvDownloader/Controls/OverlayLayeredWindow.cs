@@ -38,6 +38,9 @@ namespace KtvDownloader.Controls
         private const int WS_EX_NOACTIVATE = 0x08000000;
 
         private const int ULW_ALPHA = 0x00000002;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_SHOWWINDOW = 0x0040;
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         private const byte AC_SRC_OVER = 0x00;
         private const byte AC_SRC_ALPHA = 0x01;
 
@@ -45,7 +48,42 @@ namespace KtvDownloader.Controls
         private int _videoWidth;
         private int _videoHeight;
         private double _currentTimeSeconds;
-        private bool _renderFailed;
+        private int _consecutiveRenderFailures;
+
+        /// <summary>最近一次重定位或分层提交失败的原因。</summary>
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public string LastRenderError { get; private set; }
+
+        /// <summary>编辑器预览时忽略配置的总开关和预览开关，只按元素本身渲染。</summary>
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public bool IgnoreCompositionSwitches { get; set; }
+
+        /// <summary>是否强制置于原生视频窗口上方；编辑器失焦时应隐藏该窗口。</summary>
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public bool KeepAboveNativeVideo { get; set; }
+
+        /// <summary>
+        /// 是否在画面外圈画视频范围描边（只用于剪辑窗口的预览，永远不会烧进视频）。
+        /// 描边宽度为 0 时不画。
+        /// </summary>
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public bool ShowVideoBorder { get; set; }
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public Color VideoBorderColor { get; set; } = Color.FromArgb(0, 170, 255);
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public int VideoBorderWidth { get; set; } = 2;
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public bool VideoBorderDashed { get; set; }
 
         /// <summary>要显示的叠加配置。</summary>
         [Browsable(false)]
@@ -159,11 +197,21 @@ namespace KtvDownloader.Controls
                 Bounds = new Rectangle(screenOrigin, fit.Size);
 
                 if (!Visible) Show();
+                if (KeepAboveNativeVideo)
+                {
+                    TopMost = true;
+                }
+                if (KeepAboveNativeVideo && !SetWindowPos(Handle, HWND_TOPMOST,
+                    screenOrigin.X, screenOrigin.Y, fit.Width, fit.Height,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW))
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "无法将叠加层置于原生视频窗口上方。");
+                }
                 Redraw();
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // 窗口正在销毁时 PointToScreen 会抛，这不是错误，忽略即可。
+                LastRenderError = ex.Message;
             }
         }
 
@@ -176,15 +224,23 @@ namespace KtvDownloader.Controls
         /// </summary>
         public void Redraw()
         {
-            if (_renderFailed || !IsHandleCreated) return;
-            if (_composition == null || !_composition.Enabled || !_composition.ShowInPreview) return;
+            if (!IsHandleCreated) return;
 
             var width = Width;
             var height = Height;
+            if (_composition == null ||
+                (!IgnoreCompositionSwitches && !_composition.Enabled))
+            {
+                // 开关被关掉时要把上一帧清空，否则旧内容会一直残留在画面上。
+                ClearLayer(width, height);
+                return;
+            }
+
             if (width <= 0 || height <= 0 || _videoWidth <= 0 || _videoHeight <= 0) return;
 
             try
             {
+                LastRenderError = null;
                 // 必须是 32bpp **预乘** Alpha：UpdateLayeredWindow 的 AC_SRC_ALPHA 就按预乘解释，
                 // 用 Format32bppArgb 的话半透明边缘会出现黑边或者亮边。
                 using (var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb))
@@ -199,18 +255,56 @@ namespace KtvDownloader.Controls
                         graphics.SetClip(new Rectangle(0, 0, _videoWidth, _videoHeight));
 
                         OverlayRenderer.Render(graphics, _composition, _videoWidth, _videoHeight,
-                            _currentTimeSeconds, null, false);
+                            _currentTimeSeconds, null, false, IgnoreCompositionSwitches);
+
+                        // 描边按窗口像素画（窗口正好覆盖视频画面区域），不受视频坐标缩放影响。
+                        if (ShowVideoBorder && VideoBorderWidth > 0)
+                        {
+                            graphics.ResetTransform();
+                            graphics.ResetClip();
+                            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+                            using (var pen = new Pen(VideoBorderColor, VideoBorderWidth))
+                            {
+                                pen.Alignment = System.Drawing.Drawing2D.PenAlignment.Inset;
+                                if (VideoBorderDashed) pen.DashStyle = System.Drawing.Drawing2D.DashStyle.Dash;
+                                graphics.DrawRectangle(pen, 0, 0, width - 1, height - 1);
+                            }
+                        }
                     }
 
                     SubmitLayer(bitmap);
                 }
+
+                _consecutiveRenderFailures = 0;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // 反复失败就别再试了（例如远程桌面/某些显卡驱动不支持分层窗口），
-                // 否则每次进度跳都会抛一遍。预览没有叠加层不影响播放本身。
-                _renderFailed = true;
-                if (Visible) Hide();
+                // ⚠️ 以前这里会置一个永久的 _renderFailed 标记：只要失败一次（例如窗口正在
+                // 移动/缩放、显示器切换、播放器刚绑定句柄时 UpdateLayeredWindow 偶发失败），
+                // 之后所有 Redraw 直接 return，叠加层在本次播放里就再也不出现了。
+                // 现在改成只记录错误，下一拍（进度定时器 300ms 一次）自动重试。
+                _consecutiveRenderFailures++;
+                LastRenderError = ex.Message;
+            }
+        }
+
+        private void ClearLayer(int width, int height)
+        {
+            if (width <= 0 || height <= 0) return;
+            try
+            {
+                using (var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb))
+                {
+                    using (var graphics = Graphics.FromImage(bitmap))
+                    {
+                        graphics.Clear(Color.FromArgb(0, 0, 0, 0));
+                    }
+                    SubmitLayer(bitmap);
+                }
+            }
+            catch (Exception ex)
+            {
+                LastRenderError = ex.Message;
             }
         }
 
@@ -228,18 +322,36 @@ namespace KtvDownloader.Controls
                 AlphaFormat = AC_SRC_ALPHA
             };
 
-            using (var graphics = Graphics.FromImage(bitmap))
+            // ⚠️ 不能用 Graphics.FromImage(bitmap).GetHdc()：
+            // GDI+ 给出的 HDC 背后是一张临时 DIB，Alpha 通道不会带过去（全是 0），
+            // UpdateLayeredWindow(ULW_ALPHA) 按逐像素 alpha 合成 → 整个窗口完全透明，
+            // 表现为"编辑画布上能看到元素，一播放视频叠加层就消失"。
+            // 正确做法：GetHbitmap 导出带 alpha 的 32 位 DIB，选进内存 DC 再提交。
+            var screenDc = GetDC(IntPtr.Zero);
+            var memoryDc = IntPtr.Zero;
+            var hBitmap = IntPtr.Zero;
+            var oldBitmap = IntPtr.Zero;
+            try
             {
-                var deviceContext = graphics.GetHdc();
-                try
+                memoryDc = CreateCompatibleDC(screenDc);
+                hBitmap = bitmap.GetHbitmap(Color.FromArgb(0));
+                oldBitmap = SelectObject(memoryDc, hBitmap);
+
+                if (!UpdateLayeredWindow(Handle, screenDc, ref position, ref size,
+                    memoryDc, ref sourceOrigin, 0, ref blend, ULW_ALPHA))
                 {
-                    UpdateLayeredWindow(Handle, IntPtr.Zero, ref position, ref size,
-                        deviceContext, ref sourceOrigin, 0, ref blend, ULW_ALPHA);
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Windows 无法提交叠加层透明位图。");
                 }
-                finally
+            }
+            finally
+            {
+                if (memoryDc != IntPtr.Zero)
                 {
-                    graphics.ReleaseHdc(deviceContext);
+                    if (oldBitmap != IntPtr.Zero) SelectObject(memoryDc, oldBitmap);
+                    DeleteDC(memoryDc);
                 }
+                if (hBitmap != IntPtr.Zero) DeleteObject(hBitmap);
+                ReleaseDC(IntPtr.Zero, screenDc);
             }
         }
 
@@ -279,6 +391,34 @@ namespace KtvDownloader.Controls
             public byte SourceConstantAlpha;
             public byte AlphaFormat;
         }
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern IntPtr GetDC(IntPtr hwnd);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+
+        [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll", ExactSpelling = true)]
+        private static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll", ExactSpelling = true)]
+        private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hObject);
+
+        [DllImport("gdi32.dll", ExactSpelling = true)]
+        private static extern bool DeleteObject(IntPtr hObject);
+
+        [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern bool SetWindowPos(
+            IntPtr hwnd,
+            IntPtr hwndInsertAfter,
+            int x,
+            int y,
+            int width,
+            int height,
+            uint flags);
 
         [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
         private static extern bool UpdateLayeredWindow(

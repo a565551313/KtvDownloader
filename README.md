@@ -91,7 +91,7 @@ msbuild KtvDownloader.sln -t:restore;build -p:Configuration=Release -p:Platform=
 - **下载**：多选批量入队，每首歌独立进度；队列右键可取消、打开所在目录、收藏
 - **收藏**：搜索结果或队列右键 →「添加收藏 / 取消收藏」，按歌号存本地，曲库更新后依然有效
 - **曲库更新**：`工具 → 检查更新`，带进度与取消
-- **叠加层**：`文件 → 叠加层设置（水印 / 片头）`，往画面上叠台标图片或文字卡片，
+- **叠加层**：`文件 → 剪辑`，往画面上叠台标图片或文字卡片，
   可拖动定位、九宫格预设、指定出现/消失的时间段（例：`0:10` 出现、`0:15` 消失）。
   **预览时只是叠在上面看效果，不改动文件；只有下载时才真烧进视频**
 
@@ -115,7 +115,7 @@ KtvDownloader/
 │   ├── Forms/                    # 窗体（.cs + .Designer.cs 分离）
 │   │   ├── MainForm.cs           # 主界面
 │   │   ├── PreviewForm.cs        # 预览播放（libVLC）
-│   │   ├── OverlayEditorForm.cs  # 叠加层编辑器（纯代码构建，无 Designer）
+│   │   ├── ClipEditorForm.cs     # 剪辑窗口（素材库 + 预览 + 叠加层）
 │   │   ├── SettingsForm.cs / PlaylistForm.cs / CategoryForm.cs / DatabaseUpdateForm.cs
 │   ├── Controls/                 # BrowseToolBar / PaginationBar / PaginationMath
 │   │                             # OverlayRenderer / OverlayDesignSurface / OverlayLayeredWindow

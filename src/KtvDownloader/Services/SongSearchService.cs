@@ -665,19 +665,34 @@ SELECT COUNT(*) FROM songs s
 
                 try
                 {
-                    var builder = new StringBuilder(SongSelect);
-                    var parameters = new List<SQLiteParameter>();
+                    // tags_str 是 JSON 数组字符串。先按完整元素精确匹配（%"标签"%），
+                    // 命中 0 条时退化为子串匹配（%标签%），让 tag_groups 里"流行/怀旧"
+                    // 这类词也能命中 songs.tags_str 中的"流行歌曲/怀旧金曲"。
+                    // 转义 LIKE 通配符，避免用户输入 % _ 造成误匹配。
+                    var escaped = EscapeLike(trimmed);
+                    var exact = QuerySongs(
+                        SongSelect + " AND s.tags_str LIKE @tag" + OrderClause
+                            + " LIMIT @limit OFFSET @offset",
+                        new List<SQLiteParameter>
+                        {
+                            new SQLiteParameter("@tag", "%\"" + escaped + "\"%"),
+                            new SQLiteParameter("@limit", Math.Max(1, limit)),
+                            new SQLiteParameter("@offset", Math.Max(0, offset))
+                        },
+                        cancellationToken);
 
-                    // tags_str 是 JSON 数组字符串，用 LIKE 匹配标签名。
-                    builder.Append(" AND s.tags_str LIKE @tag");
-                    parameters.Add(new SQLiteParameter("@tag", "%\"" + trimmed + "\"%"));
+                    if (exact.Count > 0) return exact;
 
-                    builder.Append(OrderClause);
-                    builder.Append(" LIMIT @limit OFFSET @offset");
-                    parameters.Add(new SQLiteParameter("@limit", Math.Max(1, limit)));
-                    parameters.Add(new SQLiteParameter("@offset", Math.Max(0, offset)));
-
-                    return QuerySongs(builder.ToString(), parameters, cancellationToken);
+                    return QuerySongs(
+                        SongSelect + " AND s.tags_str LIKE @tag ESCAPE '\\'" + OrderClause
+                            + " LIMIT @limit OFFSET @offset",
+                        new List<SQLiteParameter>
+                        {
+                            new SQLiteParameter("@tag", "%" + escaped + "%"),
+                            new SQLiteParameter("@limit", Math.Max(1, limit)),
+                            new SQLiteParameter("@offset", Math.Max(0, offset))
+                        },
+                        cancellationToken);
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
@@ -701,12 +716,15 @@ SELECT COUNT(*) FROM songs s
                     {
                         if (!HasConnectionLocked) return result;
 
-                        // 从 tag_groups 取标准标签集合，比扫全表 tags_str 快得多。
+                        // 从 tag_groups 取全部标准标签集合，保持组内配置顺序。
+                        // GetSongsByTagAsync 会用「精确匹配 → 子串兜底」保证每个标签都能命中歌曲，
+                        // 因此这里不再预先过滤标签，避免把"流行/怀旧/伤感"这类常用标签误删。
                         using (var command = _connection.CreateCommand())
                         {
                             command.CommandText = @"
 SELECT tags FROM tag_groups
- WHERE deleted_at IS NULL AND tags IS NOT NULL AND tags <> ''";
+ WHERE deleted_at IS NULL AND tags IS NOT NULL AND tags <> ''
+ ORDER BY sort_no";
 
                             using (var reader = command.ExecuteReader())
                             {
@@ -1062,6 +1080,15 @@ SELECT COUNT(*) FROM songs s
             return MiniJson.ParseStringArray(raw);
         }
 
+        /// <summary>转义 LIKE 通配符，供 ESCAPE '\' 使用。</summary>
+        private static string EscapeLike(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return value;
+            return value.Replace("\\", "\\\\")
+                        .Replace("%", "\\%")
+                        .Replace("_", "\\_");
+        }
+
         private static string GetString(SQLiteDataReader reader, int index)
         {
             if (reader.IsDBNull(index)) return string.Empty;
@@ -1109,6 +1136,12 @@ SELECT COUNT(*) FROM songs s
                 try { _connection.Dispose(); } catch { }
                 _connection = null;
             }
+
+            // 连接池里还留着物理句柄：Pooling=true 时 Close() 只是归还连接，
+            // OS 层面的文件句柄仍占用 muse.db，导致更新曲库时 File.Move 报
+            // "另一个进程正在使用文件"。必须 ClearAllPools 才真正释放。
+            try { SQLiteConnection.ClearAllPools(); } catch { }
+
             _initialized = false;
             _totalSongCount = -1;
         }

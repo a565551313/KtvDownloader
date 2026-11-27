@@ -82,9 +82,9 @@ namespace KtvDownloader.Tests
         {
             // MSVCRT 规则：结尾的 N 个反斜杠要写成 2N 个，否则会把闭合引号吃掉，
             // 后面的参数会被并进这个路径里。
-            Assert.AreEqual("\"C:\\\\Music\\\\\"", FfmpegArguments.Quote("C:\\Music\\"));
-            Assert.AreEqual("\"C:\\\\Music\"", FfmpegArguments.Quote("C:\\Music"));
-            Assert.AreEqual("\"a\\\\b\"", FfmpegArguments.Quote("a\\b"));
+            Assert.AreEqual("\"C:\\Music\\\\\"", FfmpegArguments.Quote("C:\\Music\\"));
+            Assert.AreEqual("\"C:\\Music\"", FfmpegArguments.Quote("C:\\Music"));
+            Assert.AreEqual("\"a\\b\"", FfmpegArguments.Quote("a\\b"));
         }
 
         [TestMethod]
@@ -226,5 +226,23 @@ namespace KtvDownloader.Tests
 
             StringAssert.Contains(args, "-map 0:a:1?");
         }
+        [TestMethod]
+        public void 硬件编码器_preset不会用老版nvenc不认的p1到p7()
+        {
+            // ffmpeg 4.2.2 的 nvenc 只认 default/slow/medium/fast 等老名字，
+            // p1-p7 是 5.x+ 语法，传进去会报 Undefined constant 导致烧录失败。
+            foreach (var soft in new[] { "ultrafast", "veryfast", "fast", "medium", "slow", "veryslow" })
+            {
+                var args = FfmpegArguments.BuildVideoEncoderOptions("h264_nvenc", soft, 20);
+                StringAssert.Contains(args, "-preset ");
+                Assert.IsFalse(System.Text.RegularExpressions.Regex.IsMatch(args, @"-preset p[1-7]"),
+                    soft + " 被错误映射成 p1-p7: " + args);
+            }
+
+            // 即使外部传了 p2，也要降级成老版认识的名字。
+            Assert.AreEqual("-c:v h264_nvenc -preset fast -cq 20",
+                FfmpegArguments.BuildVideoEncoderOptions("h264_nvenc", "p2", 20));
+        }
+
     }
 }

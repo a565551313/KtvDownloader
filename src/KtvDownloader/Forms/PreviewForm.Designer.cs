@@ -18,23 +18,24 @@ namespace KtvDownloader.Forms
         private void InitializeComponent()
         {
             this.panelTop = new System.Windows.Forms.Panel();
-            this.lblTitle = new System.Windows.Forms.Label();
-            this.progressBar = new System.Windows.Forms.ProgressBar();
             this.lblStatus = new System.Windows.Forms.Label();
+            this.progressBar = new System.Windows.Forms.ProgressBar();
+            this.lblTitle = new System.Windows.Forms.Label();
             this.panelBottom = new System.Windows.Forms.Panel();
+            this.lblTime = new System.Windows.Forms.Label();
+            this.trackSeek = new System.Windows.Forms.TrackBar();
+            this.trackVolume = new System.Windows.Forms.TrackBar();
+            this.lblVolume = new System.Windows.Forms.Label();
             this.btnOpenFolder = new System.Windows.Forms.Button();
             this.btnClearCache = new System.Windows.Forms.Button();
             this.cboVocalMode = new System.Windows.Forms.ComboBox();
             this.lblVocalMode = new System.Windows.Forms.Label();
             this.btnStop = new System.Windows.Forms.Button();
             this.btnPlay = new System.Windows.Forms.Button();
-            this.lblVolume = new System.Windows.Forms.Label();
-            this.trackVolume = new System.Windows.Forms.TrackBar();
-            this.trackSeek = new System.Windows.Forms.TrackBar();
-            this.lblTime = new System.Windows.Forms.Label();
             this.panelVideo = new System.Windows.Forms.Panel();
             this.panelTop.SuspendLayout();
             this.panelBottom.SuspendLayout();
+            ((System.ComponentModel.ISupportInitialize)(this.trackSeek)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.trackVolume)).BeginInit();
             this.SuspendLayout();
             // 
@@ -50,26 +51,6 @@ namespace KtvDownloader.Forms
             this.panelTop.Size = new System.Drawing.Size(884, 76);
             this.panelTop.TabIndex = 0;
             // 
-            // lblTitle
-            // 
-            this.lblTitle.AutoEllipsis = true;
-            this.lblTitle.Dock = System.Windows.Forms.DockStyle.Top;
-            this.lblTitle.Font = new System.Drawing.Font("Microsoft YaHei UI", 11F, System.Drawing.FontStyle.Bold);
-            this.lblTitle.Location = new System.Drawing.Point(10, 6);
-            this.lblTitle.Name = "lblTitle";
-            this.lblTitle.Size = new System.Drawing.Size(864, 24);
-            this.lblTitle.TabIndex = 0;
-            this.lblTitle.Text = "预览";
-            // 
-            // progressBar
-            // 
-            this.progressBar.Dock = System.Windows.Forms.DockStyle.Top;
-            this.progressBar.Location = new System.Drawing.Point(10, 30);
-            this.progressBar.Name = "progressBar";
-            this.progressBar.Size = new System.Drawing.Size(864, 18);
-            this.progressBar.TabIndex = 2;
-            this.progressBar.Visible = false;
-            // 
             // lblStatus
             // 
             this.lblStatus.AutoEllipsis = true;
@@ -81,18 +62,38 @@ namespace KtvDownloader.Forms
             this.lblStatus.TabIndex = 1;
             this.lblStatus.Text = "准备中...";
             // 
+            // progressBar
+            // 
+            this.progressBar.Dock = System.Windows.Forms.DockStyle.Top;
+            this.progressBar.Location = new System.Drawing.Point(10, 30);
+            this.progressBar.Name = "progressBar";
+            this.progressBar.Size = new System.Drawing.Size(864, 18);
+            this.progressBar.TabIndex = 2;
+            this.progressBar.Visible = false;
+            // 
+            // lblTitle
+            // 
+            this.lblTitle.AutoEllipsis = true;
+            this.lblTitle.Dock = System.Windows.Forms.DockStyle.Top;
+            this.lblTitle.Font = new System.Drawing.Font("Microsoft YaHei UI", 11F, System.Drawing.FontStyle.Bold);
+            this.lblTitle.Location = new System.Drawing.Point(10, 6);
+            this.lblTitle.Name = "lblTitle";
+            this.lblTitle.Size = new System.Drawing.Size(864, 24);
+            this.lblTitle.TabIndex = 0;
+            this.lblTitle.Text = "预览";
+            // 
             // panelBottom
             // 
-            this.panelBottom.Controls.Add(this.lblTime);
-            this.panelBottom.Controls.Add(this.trackSeek);
+            this.panelBottom.Controls.Add(this.btnPlay);
+            this.panelBottom.Controls.Add(this.btnStop);
+            this.panelBottom.Controls.Add(this.lblVocalMode);
+            this.panelBottom.Controls.Add(this.cboVocalMode);
             this.panelBottom.Controls.Add(this.trackVolume);
             this.panelBottom.Controls.Add(this.lblVolume);
             this.panelBottom.Controls.Add(this.btnOpenFolder);
             this.panelBottom.Controls.Add(this.btnClearCache);
-            this.panelBottom.Controls.Add(this.cboVocalMode);
-            this.panelBottom.Controls.Add(this.lblVocalMode);
-            this.panelBottom.Controls.Add(this.btnStop);
-            this.panelBottom.Controls.Add(this.btnPlay);
+            this.panelBottom.Controls.Add(this.lblTime);
+            this.panelBottom.Controls.Add(this.trackSeek);
             this.panelBottom.Dock = System.Windows.Forms.DockStyle.Bottom;
             this.panelBottom.Location = new System.Drawing.Point(0, 517);
             this.panelBottom.Name = "panelBottom";
@@ -100,13 +101,22 @@ namespace KtvDownloader.Forms
             this.panelBottom.Size = new System.Drawing.Size(884, 76);
             this.panelBottom.TabIndex = 2;
             // 
+            // lblTime
+            // 
+            this.lblTime.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.lblTime.Location = new System.Drawing.Point(816, 12);
+            this.lblTime.Name = "lblTime";
+            this.lblTime.Size = new System.Drawing.Size(58, 20);
+            this.lblTime.TabIndex = 9;
+            this.lblTime.Text = "00:00";
+            this.lblTime.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
+            // 
             // trackSeek
             // 
-            this.trackSeek.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left)
+            this.trackSeek.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
             | System.Windows.Forms.AnchorStyles.Right)));
             this.trackSeek.Location = new System.Drawing.Point(10, 4);
             this.trackSeek.Maximum = 1000;
-            this.trackSeek.Minimum = 0;
             this.trackSeek.Name = "trackSeek";
             this.trackSeek.Size = new System.Drawing.Size(800, 45);
             this.trackSeek.TabIndex = 8;
@@ -115,77 +125,25 @@ namespace KtvDownloader.Forms
             this.trackSeek.MouseDown += new System.Windows.Forms.MouseEventHandler(this.OnSeekMouseDown);
             this.trackSeek.MouseUp += new System.Windows.Forms.MouseEventHandler(this.OnSeekMouseUp);
             // 
-            // lblTime
-            // 
-            this.lblTime.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.lblTime.AutoSize = false;
-            this.lblTime.Location = new System.Drawing.Point(816, 12);
-            this.lblTime.Name = "lblTime";
-            this.lblTime.Size = new System.Drawing.Size(58, 20);
-            this.lblTime.TabIndex = 9;
-            this.lblTime.Text = "00:00";
-            this.lblTime.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
-            // 
-            // 
-            // btnPlay
-            // 
-            this.btnPlay.Location = new System.Drawing.Point(10, 40);
-            this.btnPlay.Name = "btnPlay";
-            this.btnPlay.Size = new System.Drawing.Size(88, 28);
-            this.btnPlay.TabIndex = 0;
-            this.btnPlay.Text = "播放/暂停";
-            this.btnPlay.UseVisualStyleBackColor = true;
-            this.btnPlay.Click += new System.EventHandler(this.OnPlayPauseClick);
-            // 
-            // btnStop
-            // 
-            this.btnStop.Location = new System.Drawing.Point(104, 40);
-            this.btnStop.Name = "btnStop";
-            this.btnStop.Size = new System.Drawing.Size(72, 28);
-            this.btnStop.TabIndex = 1;
-            this.btnStop.Text = "停止";
-            this.btnStop.UseVisualStyleBackColor = true;
-            this.btnStop.Click += new System.EventHandler(this.OnStopClick);
-            // 
-            // lblVocalMode
-            // 
-            this.lblVocalMode.AutoSize = true;
-            this.lblVocalMode.Location = new System.Drawing.Point(190, 46);
-            this.lblVocalMode.Name = "lblVocalMode";
-            this.lblVocalMode.Size = new System.Drawing.Size(56, 16);
-            this.lblVocalMode.TabIndex = 2;
-            this.lblVocalMode.Text = "音轨：";
-            // 
-            // cboVocalMode
-            // 
-            this.cboVocalMode.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-            this.cboVocalMode.FormattingEnabled = true;
-            this.cboVocalMode.Location = new System.Drawing.Point(248, 42);
-            this.cboVocalMode.Name = "cboVocalMode";
-            this.cboVocalMode.Size = new System.Drawing.Size(130, 24);
-            this.cboVocalMode.TabIndex = 3;
-            this.cboVocalMode.SelectedIndexChanged += new System.EventHandler(this.OnVocalModeChanged);
-            // 
-            // lblVolume
-            // 
-            this.lblVolume.AutoSize = true;
-            this.lblVolume.Location = new System.Drawing.Point(392, 46);
-            this.lblVolume.Name = "lblVolume";
-            this.lblVolume.Size = new System.Drawing.Size(40, 16);
-            this.lblVolume.TabIndex = 4;
-            this.lblVolume.Text = "音量：";
-            // 
             // trackVolume
             // 
             this.trackVolume.Location = new System.Drawing.Point(434, 40);
             this.trackVolume.Maximum = 100;
-            this.trackVolume.Minimum = 0;
             this.trackVolume.Name = "trackVolume";
             this.trackVolume.Size = new System.Drawing.Size(120, 45);
             this.trackVolume.TabIndex = 5;
             this.trackVolume.TickStyle = System.Windows.Forms.TickStyle.None;
             this.trackVolume.Value = 80;
             this.trackVolume.Scroll += new System.EventHandler(this.OnVolumeChanged);
+            // 
+            // lblVolume
+            // 
+            this.lblVolume.AutoSize = true;
+            this.lblVolume.Location = new System.Drawing.Point(392, 46);
+            this.lblVolume.Name = "lblVolume";
+            this.lblVolume.Size = new System.Drawing.Size(44, 17);
+            this.lblVolume.TabIndex = 4;
+            this.lblVolume.Text = "音量：";
             // 
             // btnOpenFolder
             // 
@@ -209,6 +167,45 @@ namespace KtvDownloader.Forms
             this.btnClearCache.UseVisualStyleBackColor = true;
             this.btnClearCache.Click += new System.EventHandler(this.OnClearCacheClick);
             // 
+            // cboVocalMode
+            // 
+            this.cboVocalMode.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.cboVocalMode.FormattingEnabled = true;
+            this.cboVocalMode.Location = new System.Drawing.Point(248, 42);
+            this.cboVocalMode.Name = "cboVocalMode";
+            this.cboVocalMode.Size = new System.Drawing.Size(130, 25);
+            this.cboVocalMode.TabIndex = 3;
+            this.cboVocalMode.SelectedIndexChanged += new System.EventHandler(this.OnVocalModeChanged);
+            // 
+            // lblVocalMode
+            // 
+            this.lblVocalMode.AutoSize = true;
+            this.lblVocalMode.Location = new System.Drawing.Point(190, 46);
+            this.lblVocalMode.Name = "lblVocalMode";
+            this.lblVocalMode.Size = new System.Drawing.Size(44, 17);
+            this.lblVocalMode.TabIndex = 2;
+            this.lblVocalMode.Text = "音轨：";
+            // 
+            // btnStop
+            // 
+            this.btnStop.Location = new System.Drawing.Point(104, 40);
+            this.btnStop.Name = "btnStop";
+            this.btnStop.Size = new System.Drawing.Size(72, 28);
+            this.btnStop.TabIndex = 1;
+            this.btnStop.Text = "停止";
+            this.btnStop.UseVisualStyleBackColor = true;
+            this.btnStop.Click += new System.EventHandler(this.OnStopClick);
+            // 
+            // btnPlay
+            // 
+            this.btnPlay.Location = new System.Drawing.Point(10, 40);
+            this.btnPlay.Name = "btnPlay";
+            this.btnPlay.Size = new System.Drawing.Size(88, 28);
+            this.btnPlay.TabIndex = 0;
+            this.btnPlay.Text = "播放/暂停";
+            this.btnPlay.UseVisualStyleBackColor = true;
+            this.btnPlay.Click += new System.EventHandler(this.OnPlayPauseClick);
+            // 
             // panelVideo
             // 
             this.panelVideo.BackColor = System.Drawing.Color.Black;
@@ -220,7 +217,7 @@ namespace KtvDownloader.Forms
             // 
             // PreviewForm
             // 
-            this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 16F);
+            this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 17F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.ClientSize = new System.Drawing.Size(884, 593);
             this.Controls.Add(this.panelVideo);
@@ -235,6 +232,7 @@ namespace KtvDownloader.Forms
             this.panelTop.ResumeLayout(false);
             this.panelBottom.ResumeLayout(false);
             this.panelBottom.PerformLayout();
+            ((System.ComponentModel.ISupportInitialize)(this.trackSeek)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.trackVolume)).EndInit();
             this.ResumeLayout(false);
 

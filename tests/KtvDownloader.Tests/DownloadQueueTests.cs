@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using KtvDownloader.Models;
 using KtvDownloader.Services;
+using KtvDownloader.Services.Interfaces;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace KtvDownloader.Tests

@@ -18,12 +18,6 @@ namespace KtvDownloader.Models
         /// <summary>总开关。关掉后预览和烧录都完全不动，等于这个功能不存在。</summary>
         public bool Enabled { get; set; }
 
-        /// <summary>预览时是否显示叠加层（可拖动调整）。</summary>
-        public bool ShowInPreview { get; set; } = true;
-
-        /// <summary>下载时是否真的烧进视频文件。</summary>
-        public bool BurnOnDownload { get; set; } = true;
-
         /// <summary>"交给程序实测后自动挑"的编码器取值，也是本项的默认值。</summary>
         public const string AutoEncoder = "auto";
 
@@ -52,6 +46,15 @@ namespace KtvDownloader.Models
         /// </summary>
         public int VideoCrf { get; set; } = 20;
 
+        /// <summary>导出画面比例。默认保持原比例。</summary>
+        public OutputAspect Aspect { get; set; } = OutputAspect.Original;
+
+        /// <summary>比例不一致时：加黑边 / 居中裁切。</summary>
+        public OutputFit Fit { get; set; } = OutputFit.Pad;
+
+        /// <summary>导出清晰度，按画面<b>短边</b>计：0 = 原清晰度，否则 480 / 720 / 1080。</summary>
+        public int OutputShortSide { get; set; }
+
         /// <summary>叠加元素列表，按顺序渲染（后面的盖在前面的上面）。</summary>
         public List<OverlayElement> Elements { get; private set; }
 
@@ -66,11 +69,12 @@ namespace KtvDownloader.Models
             var copy = new OverlayComposition
             {
                 Enabled = Enabled,
-                ShowInPreview = ShowInPreview,
-                BurnOnDownload = BurnOnDownload,
                 VideoEncoder = VideoEncoder,
                 VideoPreset = VideoPreset,
-                VideoCrf = VideoCrf
+                VideoCrf = VideoCrf,
+                Aspect = Aspect,
+                Fit = Fit,
+                OutputShortSide = OutputShortSide
             };
 
             foreach (var element in Elements)
@@ -95,11 +99,12 @@ namespace KtvDownloader.Models
             if (other == null) return;
 
             Enabled = other.Enabled;
-            ShowInPreview = other.ShowInPreview;
-            BurnOnDownload = other.BurnOnDownload;
             VideoEncoder = other.VideoEncoder;
             VideoPreset = other.VideoPreset;
             VideoCrf = other.VideoCrf;
+            Aspect = other.Aspect;
+            Fit = other.Fit;
+            OutputShortSide = other.OutputShortSide;
 
             Elements.Clear();
             foreach (var element in other.Elements)
@@ -136,6 +141,65 @@ namespace KtvDownloader.Models
             VideoEncoder = string.IsNullOrWhiteSpace(VideoEncoder) ? AutoEncoder : VideoEncoder.Trim();
             VideoPreset = NormalizePreset(VideoPreset);
             VideoCrf = VideoCrf < 0 ? 20 : (VideoCrf > 51 ? 20 : VideoCrf);
+
+            if (!Enum.IsDefined(typeof(OutputAspect), Aspect)) Aspect = OutputAspect.Original;
+            if (!Enum.IsDefined(typeof(OutputFit), Fit)) Fit = OutputFit.Pad;
+            if (OutputShortSide != 480 && OutputShortSide != 720 && OutputShortSide != 1080) OutputShortSide = 0;
+        }
+
+        /// <summary>
+        /// 导出画面尺寸：先按比例改形状（加黑边或裁切），再按清晰度缩放。
+        /// <para>
+        /// <b>编辑画布、播放预览、ffmpeg 导出都用这个尺寸</b>，叠加元素的坐标全部在这个画面上算，
+        /// 所以设了 9:16 之后看到的就是导出后的样子。宽高一律取偶数（yuv420p 要求）。
+        /// </para>
+        /// </summary>
+        public void ResolveOutputSize(int sourceWidth, int sourceHeight, out int width, out int height)
+        {
+            var sw = sourceWidth > 0 ? sourceWidth : 1280;
+            var sh = sourceHeight > 0 ? sourceHeight : 720;
+
+            double ratio;
+            switch (Aspect)
+            {
+                case OutputAspect.Ratio4x3: ratio = 4.0 / 3; break;
+                case OutputAspect.Ratio3x4: ratio = 3.0 / 4; break;
+                case OutputAspect.Ratio16x9: ratio = 16.0 / 9; break;
+                case OutputAspect.Ratio9x16: ratio = 9.0 / 16; break;
+                default: ratio = (double)sw / sh; break;
+            }
+
+            double w, h;
+            var sourceRatio = (double)sw / sh;
+            var padOutward = Fit == OutputFit.Pad;
+            if (Math.Abs(ratio - sourceRatio) < 0.001) { w = sw; h = sh; }
+            else if ((ratio > sourceRatio) == padOutward) { h = sh; w = sh * ratio; }   // 加宽：左右黑边 / 上下裁
+            else { w = sw; h = sw / ratio; }                                           // 加高：上下黑边 / 左右裁
+
+            if (OutputShortSide > 0)
+            {
+                var scale = OutputShortSide / Math.Min(w, h);
+                w *= scale;
+                h *= scale;
+            }
+
+            width = Even(w);
+            height = Even(h);
+        }
+
+        /// <summary>导出是否需要改变画面（比例或清晰度）。</summary>
+        public bool ChangesFrame(int sourceWidth, int sourceHeight)
+        {
+            int w, h;
+            ResolveOutputSize(sourceWidth, sourceHeight, out w, out h);
+            return w != Even(sourceWidth) || h != Even(sourceHeight);
+        }
+
+        private static int Even(double value)
+        {
+            var v = (int)Math.Round(value);
+            if (v < 2) v = 2;
+            return v - (v % 2);
         }
 
         /// <summary>

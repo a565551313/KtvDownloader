@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -25,7 +26,10 @@ namespace KtvDownloader.Controls
         Favorites = 4,
 
         /// <summary>新歌：最新入库歌曲。</summary>
-        NewSongs = 5
+        NewSongs = 5,
+
+        /// <summary>本地：下载目录里已下载的歌曲。</summary>
+        Local = 6
     }
 
     /// <summary>
@@ -38,18 +42,29 @@ namespace KtvDownloader.Controls
     /// </summary>
     public sealed class BrowseToolBar : ToolStrip
     {
-        private ToolStripButton _btnRanking;
+        private ToolStripDropDownButton _btnRanking;
         private ToolStripButton _btnSongName;
         private ToolStripButton _btnSinger;
         private ToolStripButton _btnCategory;
         private ToolStripButton _btnFavorites;
         private ToolStripButton _btnNewSongs;
+        private ToolStripButton _btnLocal;
+        private ToolStripButton _btnClip;
+
+        /// <summary>点「剪辑」时触发（打开剪辑窗口，不切换浏览模式）。</summary>
+        public event EventHandler ClipRequested;
 
         /// <summary>当前选中的模式。</summary>
         public BrowseMode CurrentMode { get; private set; } = BrowseMode.BySongName;
 
         /// <summary>用户切换模式时触发。</summary>
         public event EventHandler<BrowseMode> ModeChanged;
+
+        /// <summary>用户从下拉菜单选了某个具体榜单时触发。参数为榜单 ID 与名称。</summary>
+        public event EventHandler<PlaylistPickedEventArgs> PlaylistPicked;
+
+        /// <summary>供下拉菜单显示的榜单列表（由主窗体用曲库填充）。</summary>
+        private readonly List<PlaylistItem> _rankings = new List<PlaylistItem>();
 
         public BrowseToolBar()
         {
@@ -64,23 +79,95 @@ namespace KtvDownloader.Controls
             RenderMode = ToolStripRenderMode.System;
             ShowItemToolTips = true;
 
-            _btnRanking = CreateButton("榜单", "热门歌曲排行", CreateIcon(IconKind.Ranking));
+            _btnRanking = CreateDropDownButton("榜单", "点击选择榜单", CreateIcon(IconKind.Ranking));
             _btnSongName = CreateButton("歌名", "按歌名浏览与搜索", CreateIcon(IconKind.SongName));
             _btnSinger = CreateButton("歌星", "按歌手浏览与搜索", CreateIcon(IconKind.Singer));
             _btnCategory = CreateButton("分类", "按语种与标签分类浏览", CreateIcon(IconKind.Category));
             _btnFavorites = CreateButton("收藏", "我收藏的歌曲", CreateIcon(IconKind.Favorites));
             _btnNewSongs = CreateButton("新歌", "最新入库的歌曲", CreateIcon(IconKind.NewSongs));
+            _btnLocal = CreateButton("本地", "下载目录里已下载的歌曲", CreateIcon(IconKind.Local));
+            _btnClip = CreateButton("剪辑", "打开剪辑窗口：水印、文字、遮罩、比例、批量导出", CreateIcon(IconKind.Clip));
 
             Items.AddRange(new ToolStripItem[]
             {
                 _btnRanking, _btnSongName, _btnSinger, _btnCategory,
                 new ToolStripSeparator(),
-                _btnFavorites, _btnNewSongs
+                _btnFavorites, _btnNewSongs, _btnLocal,
+                new ToolStripSeparator(),
+                _btnClip
             });
 
             _btnSongName.Checked = true;
 
             UpdateCheckedState();
+        }
+
+        /// <summary>
+        /// 创建「点击整块按钮直接弹出下拉菜单」的按钮。
+        /// 用 ToolStripDropDownButton 取代原来的 SplitButton：没有独立的小三角命中区，
+        /// 点按钮任意位置都会列出榜单，既避免误点，也避开原来点主体触发的榜单浏览器卡死。
+        /// </summary>
+        private ToolStripDropDownButton CreateDropDownButton(string text, string tooltip, Image image)
+        {
+            var button = new ToolStripDropDownButton
+            {
+                Text = text,
+                ToolTipText = tooltip,
+                Image = image,
+                ImageAlign = ContentAlignment.TopCenter,
+                TextAlign = ContentAlignment.BottomCenter,
+                TextImageRelation = TextImageRelation.ImageAboveText,
+                DisplayStyle = ToolStripItemDisplayStyle.ImageAndText,
+                AutoSize = false,
+                Size = new Size(72, 58),
+                Padding = new Padding(2),
+                DropDownDirection = ToolStripDropDownDirection.BelowRight
+            };
+
+            return button;
+        }
+
+        /// <summary>
+        /// 用曲库里的榜单（type=2）填充下拉菜单。由主窗体在曲库就绪后调用。
+        /// </summary>
+        public void SetRankings(IEnumerable<PlaylistItem> rankings)
+        {
+            _rankings.Clear();
+            _rankings.AddRange(rankings);
+
+            var items = new List<ToolStripItem>();
+            foreach (var item in _rankings)
+            {
+                var caption = item.Name;
+                if (item.SongCount > 0) caption += "  (" + item.SongCount + ")";
+
+                var menuItem = new ToolStripMenuItem(caption);
+                // 闭包里用局部变量捕获，避免循环变量共享问题。
+                var captured = item;
+                menuItem.Click += (s, e) => OnPlaylistPicked(captured);
+                items.Add(menuItem);
+            }
+
+            if (items.Count == 0)
+                items.Add(new ToolStripMenuItem("（曲库中没有榜单）") { Enabled = false });
+
+            _btnRanking.DropDownItems.Clear();
+            _btnRanking.DropDownItems.AddRange(items.ToArray());
+        }
+
+        private void OnPlaylistPicked(PlaylistItem item)
+        {
+            var handler = PlaylistPicked;
+            if (handler != null) handler(this, new PlaylistPickedEventArgs(item.Id, item.Name));
+        }
+
+        private void SwitchMode(BrowseMode mode)
+        {
+            CurrentMode = mode;
+            UpdateCheckedState();
+
+            var handler = ModeChanged;
+            if (handler != null) handler(this, mode);
         }
 
         private ToolStripButton CreateButton(string text, string tooltip, Image image)
@@ -109,31 +196,36 @@ namespace KtvDownloader.Controls
             if (button == null) return;
 
             BrowseMode mode;
-            if (button == _btnRanking) mode = BrowseMode.Ranking;
-            else if (button == _btnSongName) mode = BrowseMode.BySongName;
+            if (button == _btnClip)
+            {
+                // 剪辑不是浏览模式：只发事件，不改选中状态。
+                button.Checked = false;
+                var clip = ClipRequested;
+                if (clip != null) clip(this, EventArgs.Empty);
+                return;
+            }
+
+            if (button == _btnSongName) mode = BrowseMode.BySongName;
             else if (button == _btnSinger) mode = BrowseMode.BySinger;
             else if (button == _btnCategory) mode = BrowseMode.ByCategory;
             else if (button == _btnFavorites) mode = BrowseMode.Favorites;
             else if (button == _btnNewSongs) mode = BrowseMode.NewSongs;
+            else if (button == _btnLocal) mode = BrowseMode.Local;
             else return;
 
-            if (mode == CurrentMode) return;
-
-            CurrentMode = mode;
-            UpdateCheckedState();
-
-            var handler = ModeChanged;
-            if (handler != null) handler(this, mode);
+            SwitchMode(mode);
         }
 
         private void UpdateCheckedState()
         {
-            _btnRanking.Checked = CurrentMode == BrowseMode.Ranking;
+            // DropDownButton 没有 Checked 属性；用字体加粗表示榜单模式。
+            _btnRanking.Font = new Font(Font, CurrentMode == BrowseMode.Ranking ? FontStyle.Bold : FontStyle.Regular);
             _btnSongName.Checked = CurrentMode == BrowseMode.BySongName;
             _btnSinger.Checked = CurrentMode == BrowseMode.BySinger;
             _btnCategory.Checked = CurrentMode == BrowseMode.ByCategory;
             _btnFavorites.Checked = CurrentMode == BrowseMode.Favorites;
             _btnNewSongs.Checked = CurrentMode == BrowseMode.NewSongs;
+            _btnLocal.Checked = CurrentMode == BrowseMode.Local;
         }
 
         /// <summary>
@@ -142,7 +234,7 @@ namespace KtvDownloader.Controls
         /// </summary>
         internal enum IconKind
         {
-            Ranking, SongName, Singer, Category, Favorites, NewSongs
+            Ranking, SongName, Singer, Category, Favorites, NewSongs, Local, Clip
         }
 
         internal static Image CreateIcon(IconKind kind)
@@ -204,6 +296,20 @@ namespace KtvDownloader.Controls
                             g.FillPolygon(brush, points);
                             break;
 
+                        case IconKind.Local:
+                            // 文件夹
+                            g.FillRectangle(lightBrush, 4, 8, 9, 4);
+                            g.FillRectangle(brush, 4, 11, 20, 13);
+                            break;
+
+                        case IconKind.Clip:
+                            // 剪刀
+                            g.DrawEllipse(pen, 4, 17, 7, 7);
+                            g.DrawEllipse(pen, 17, 17, 7, 7);
+                            g.DrawLine(pen, 10, 18, 21, 4);
+                            g.DrawLine(pen, 18, 18, 7, 4);
+                            break;
+
                         case IconKind.NewSongs:
                             // 时钟 + 向上箭头（新）
                             g.DrawEllipse(pen, 4, 4, 20, 20);
@@ -216,5 +322,33 @@ namespace KtvDownloader.Controls
 
             return bitmap;
         }
+    }
+
+    /// <summary>工具栏榜单下拉项。</summary>
+    public sealed class PlaylistItem
+    {
+        public PlaylistItem(string id, string name, int songCount)
+        {
+            Id = id;
+            Name = name;
+            SongCount = songCount;
+        }
+
+        public string Id { get; private set; }
+        public string Name { get; private set; }
+        public int SongCount { get; private set; }
+    }
+
+    /// <summary>榜单选择事件参数。</summary>
+    public sealed class PlaylistPickedEventArgs : EventArgs
+    {
+        public PlaylistPickedEventArgs(string id, string name)
+        {
+            PlaylistId = id;
+            PlaylistName = name;
+        }
+
+        public string PlaylistId { get; private set; }
+        public string PlaylistName { get; private set; }
     }
 }

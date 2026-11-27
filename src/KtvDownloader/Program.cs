@@ -44,6 +44,10 @@ namespace KtvDownloader
             // 日志里也一片干净，只能靠猜。这里把它捞出来记进日志。
             TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
 
+            // 后台预热 libVLC：首次 libvlc_new 实测要 17 秒（扫描加载几百个插件），
+            // 放到程序启动时做，用户点「预览」时就不用在 UI 线程干等了。
+            KtvDownloader.Infrastructure.Media.VlcWarmup.Begin(_logger);
+
             try
             {
                 Application.Run(new MainForm(_logger));
@@ -57,6 +61,18 @@ namespace KtvDownloader
             finally
             {
                 _logger.Info("==== KtvDownloader 退出 ====");
+
+                // 应用真正退出时统一释放 GDI+ 图片缓存。
+                // 不能在编辑器关闭时清——分层窗口/画布可能还引用缓存里的 Image，
+                // 提前 Dispose 会让 DrawImage 抛 GDI+ 异常。
+                try
+                {
+                    KtvDownloader.Controls.OverlayRenderer.ClearImageCache();
+                }
+                catch
+                {
+                    // 退出清理失败不影响进程结束。
+                }
 
                 // 缓冲写意味着最后几十行还在内存里，不刷盘就等于丢了。
                 _logger.Flush();

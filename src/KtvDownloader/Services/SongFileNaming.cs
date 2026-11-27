@@ -76,7 +76,7 @@ namespace KtvDownloader.Services
 
             foreach (var baseName in bases)
             {
-                foreach (var extension in new[] { ".mp4", ".ts", ".mp3" })
+                foreach (var extension in new[] { ".mp4", ".ts", ".mp3", ".wav" })
                 {
                     result.Add(Path.Combine(directory, baseName + extension));
                 }
@@ -86,6 +86,8 @@ namespace KtvDownloader.Services
                 {
                     result.Add(Path.Combine(directory, baseName + suffix + ".mp4"));
                     result.Add(Path.Combine(directory, baseName + suffix + ".ts"));
+                    result.Add(Path.Combine(directory, baseName + suffix + ".mp3"));
+                    result.Add(Path.Combine(directory, baseName + suffix + ".wav"));
                 }
             }
 

@@ -18,14 +18,17 @@ namespace KtvDownloader.Forms
 
         private readonly List<Song> _songs = new List<Song>();
         private CancellationTokenSource _loadCts;
+        private readonly int _initialType;
 
         /// <summary>用户选择要下载的歌曲。</summary>
         public List<Song> SongsToDownload { get; } = new List<Song>();
 
-        public PlaylistForm(IPlaylistService playlistService, ILogger logger)
+        /// <summary>打开歌单窗体。initialType: 0=全部, 1=主题歌单, 2=榜单, 3=排行榜。</summary>
+        public PlaylistForm(IPlaylistService playlistService, ILogger logger, int initialType = 0)
         {
             _playlistService = playlistService ?? throw new ArgumentNullException(nameof(playlistService));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _initialType = initialType;
 
             InitializeComponent();
         }
@@ -39,9 +42,9 @@ namespace KtvDownloader.Forms
             cboPlaylistType.Items.Add("主题歌单");
             cboPlaylistType.Items.Add("榜单");
             cboPlaylistType.Items.Add("排行榜");
-            cboPlaylistType.SelectedIndex = 0;
+            cboPlaylistType.SelectedIndex = (_initialType >= 0 && _initialType <= 3) ? _initialType : 0;
 
-            await LoadPlaylistsAsync(0);
+            await LoadPlaylistsAsync(cboPlaylistType.SelectedIndex);
         }
 
         private async System.Threading.Tasks.Task LoadPlaylistsAsync(int type)

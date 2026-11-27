@@ -57,6 +57,18 @@ namespace KtvDownloader.Forms
         /// <summary>后台预加载的完整结果缓存。翻页时直接从这里取。</summary>
         private List<Song> _prefetchCache;
 
+        /// <summary>每个浏览模式各自的最近一次结果快照，切回时恢复而不是重新加载。</summary>
+        private readonly Dictionary<BrowseMode, BrowseSnapshot> _modeSnapshots =
+            new Dictionary<BrowseMode, BrowseSnapshot>();
+
+        /// <summary>当前分类浏览的条件（语种或标签），翻页/改每页条数时复用。</summary>
+        private string _categoryLanguage;
+        private string _categoryTag;
+
+        /// <summary>最近一次通过榜单菜单加载的榜单快照（榜单不属于工具栏模式）。</summary>
+        private BrowseSnapshot _rankingSnapshot;
+        private bool _showingRanking;
+
         /// <summary>收藏存储。</summary>
         private FavoriteStore _favoriteStore;
 
@@ -95,13 +107,6 @@ namespace KtvDownloader.Forms
             _overlayStore = new OverlayStore(null, _logger);
             _overlayComposition = _overlayStore.Load();
 
-            if (_overlayComposition.Enabled)
-            {
-                _logger.Info(string.Format("叠加层已启用：{0} 个元素，烧录={1}",
-                    _overlayComposition.GetRenderableElements().Count,
-                    _overlayComposition.BurnOnDownload));
-            }
-
             AddOverlayMenuItem();
 
             InitializeServices();
@@ -116,7 +121,7 @@ namespace KtvDownloader.Forms
         /// </summary>
         private void AddOverlayMenuItem()
         {
-            var item = new ToolStripMenuItem("叠加层设置（水印 / 片头）…");
+            var item = new ToolStripMenuItem("剪辑…");
             item.Click += OnOverlayMenuClick;
 
             var index = menuFile.DropDownItems.IndexOf(menuItemSettings);
@@ -133,8 +138,9 @@ namespace KtvDownloader.Forms
         /// </summary>
         private void OnOverlayMenuClick(object sender, EventArgs e)
         {
-            using (var editor = new OverlayEditorForm(
-                _overlayComposition, _overlayStore, _logger))
+            using (var editor = new ClipEditorForm(
+                _overlayComposition, _overlayStore, _logger,
+                _mediaService, null, null, _config.OutputDirectory))
             {
                 editor.ShowDialog(this);
 
@@ -143,10 +149,8 @@ namespace KtvDownloader.Forms
                 try
                 {
                     _overlayComposition.ReplaceWith(_overlayStore.Load());
-                    UpdateStatus(_overlayComposition.Enabled
-                        ? string.Format("叠加层已启用，{0} 个元素",
-                            _overlayComposition.GetRenderableElements().Count)
-                        : "叠加层已关闭");
+                    UpdateStatus(string.Format("剪辑配置已保存，{0} 个元素",
+                        _overlayComposition.GetRenderableElements().Count));
                 }
                 catch (Exception ex)
                 {
@@ -209,15 +213,25 @@ namespace KtvDownloader.Forms
         /// 曲库更新完成后、或者用户在设置里换了曲库路径，都用这条路径。
         /// </para>
         /// </summary>
-        private void RebuildDatabaseServices()
+        /// <summary>
+        /// 只关闭曲库连接、不重建服务。更新曲库前调用，释放文件句柄，
+        /// 否则 Replace/File.Move 覆盖 muse.db 时会报"另一个进程正在使用"。
+        /// </summary>
+        private void CloseDatabaseServices()
         {
-            var databasePath = ResolveAndPersistDatabasePath();
-
             if (_searchService != null)
             {
                 _searchService.Dispose();
                 _searchService = null;
             }
+            _playlistService = null;
+        }
+
+        private void RebuildDatabaseServices()
+        {
+            var databasePath = ResolveAndPersistDatabasePath();
+
+            CloseDatabaseServices();
 
             _searchService = new SongSearchService(_logger, databasePath);
             _playlistService = new PlaylistService(_logger, databasePath);
@@ -329,6 +343,17 @@ namespace KtvDownloader.Forms
 
             chkConvertMp4.Checked = _config.ConvertToMp4;
 
+            // 「转为」下拉：MP4 / WAV / MP3（Designer 里定义的顺序），默认 MP4。
+            cboConvert.SelectedIndex = FormatToConvertIndex(_config.OutputFormat);
+            if (cboConvert.SelectedIndex < 0 && cboConvert.Items.Count > 0) cboConvert.SelectedIndex = 0;
+            cboConvert.Enabled = chkConvertMp4.Checked;
+
+            // 这几项不在设置窗口里了：在主界面改了就记住，下次打开还是这个选择。
+            cboResolution.SelectedIndexChanged += OnDownloadOptionChanged;
+            cboVocal.SelectedIndexChanged += OnDownloadOptionChanged;
+            cboConvert.SelectedIndexChanged += OnDownloadOptionChanged;
+            chkConvertMp4.CheckedChanged += OnDownloadOptionChanged;
+
             cboLanguage.Items.Clear();
             cboLanguage.Items.Add("全部");
             cboLanguage.SelectedIndex = 0;
@@ -339,6 +364,8 @@ namespace KtvDownloader.Forms
 
             // 事件绑定。
             browseToolBar.ModeChanged += OnBrowseModeChanged;
+            browseToolBar.PlaylistPicked += OnPlaylistPicked;
+            browseToolBar.ClipRequested += OnOverlayMenuClick;
             paginationBar.PageChanged += OnPageChanged;
             paginationBar.PageSizeChanged += OnPageSizeChanged;
 
@@ -390,10 +417,13 @@ namespace KtvDownloader.Forms
 
                 var version = _databaseUpdateService.ReadLocalVersion(_config.DatabasePath);
                 statusSpring.Text = string.Format("曲库：{0} 首  版本 {1}  {2}",
-                    total, version ?? "未知", Path.GetFileName(_config.DatabasePath));
+                    total, DatabaseVersionFormatter.ToDateText(version), Path.GetFileName(_config.DatabasePath));
 
                 UpdateStatus("曲库已就绪");
                 _logger.Info("曲库加载完成，共 " + total + " 首");
+
+                // 初始加载也要填充「榜单」小三角的二级菜单。
+                await LoadRankingMenuAsync();
             }
             catch (Exception ex)
             {
@@ -416,8 +446,32 @@ namespace KtvDownloader.Forms
         /// </summary>
         private async void OnBrowseModeChanged(object sender, BrowseMode mode)
         {
+            // 离开榜单：榜单不属于工具栏模式，单独存快照，绝不写进 _browseMode 的模式快照。
+            // 这样收藏等模式快照不会被榜单内容覆盖。
+            if (_showingRanking)
+            {
+                _showingRanking = false;
+            }
+            else
+            {
+                // 非榜单状态下，切模式前保存当前模式的结果快照。
+                SaveCurrentModeSnapshot();
+            }
+
+            var sameMode = mode == _browseMode;
             _browseMode = mode;
 
+            // 分类和榜单浏览是"主动选择条件"的模式：每次点击都必须重新弹窗，
+            // 不能用快照恢复挡住（否则分类窗口只弹一次就再也打不开）。
+            var canRestore = mode != BrowseMode.ByCategory && mode != BrowseMode.Ranking;
+            if (canRestore && RestoreModeSnapshot(mode))
+            {
+                if (mode == BrowseMode.BySongName || mode == BrowseMode.BySinger)
+                    txtKeyword.Focus();
+                return;
+            }
+
+            // 没有快照（或分类/榜单模式）：真正执行加载。
             // 不同模式的界面元素状态不同。
             var isSearchMode = mode == BrowseMode.BySongName || mode == BrowseMode.BySinger;
             txtKeyword.Enabled = isSearchMode;
@@ -427,9 +481,9 @@ namespace KtvDownloader.Forms
             switch (mode)
             {
                 case BrowseMode.Ranking:
-                    txtKeyword.Text = string.Empty;
-                    cboLanguage.SelectedIndex = 0;
-                    await LoadRankingAsync(1);
+                    // 打开真实榜单（playlists 表 type=2：热歌榜/新歌榜/飙升榜等），
+                    // 而不是按 hot_score 排全部歌曲——那不是榜单。
+                    await OpenPlaylistBrowserAsync(2);
                     break;
 
                 case BrowseMode.BySongName:
@@ -455,10 +509,104 @@ namespace KtvDownloader.Forms
                 case BrowseMode.NewSongs:
                     await LoadNewSongsAsync(1);
                     break;
+
+                case BrowseMode.Local:
+                    await LoadLocalSongsAsync();
+                    break;
             }
         }
 
         /// <summary>榜单：按热度倒序。</summary>
+        /// <summary>
+        /// 读取曲库 type=2 的真实榜单，填进工具栏「榜单」的下拉菜单。
+        /// </summary>
+        private async Task LoadRankingMenuAsync()
+        {
+            if (_playlistService == null) return;
+
+            try
+            {
+                var playlists = await _playlistService.GetPlaylistsAsync(2, CancellationToken.None);
+                var items = new List<PlaylistItem>();
+
+                foreach (var p in playlists)
+                {
+                    // 只列真正的榜单（带 rank_type 或明确是榜/排行），排除误分类项。
+                    if (p.SongCount <= 0) continue;
+                    items.Add(new PlaylistItem(p.Id, p.Name, p.SongCount));
+                }
+
+                browseToolBar.SetRankings(items);
+                _logger.Info(string.Format("榜单下拉已填充 {0} 项", items.Count));
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn("加载榜单菜单失败: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 用户从头像栏「榜单」小三角里选了某个榜单：把该榜单项加载到主界面结果列表。
+        /// </summary>
+        private async void OnPlaylistPicked(object sender, PlaylistPickedEventArgs e)
+        {
+            if (!await EnsureDatabaseReadyAsync()) return;
+
+            // 从工具栏某模式进入榜单：先保存那个模式的结果快照，
+            // 之后切回来才能恢复（例如收藏 → 热歌榜 → 收藏）。
+            if (!_showingRanking) SaveCurrentModeSnapshot();
+
+            SetSearchBusy(true);
+            UpdateStatus(string.Format("正在加载榜单「{0}」...", e.PlaylistName));
+
+            try
+            {
+                var songs = await _playlistService.GetPlaylistSongsAsync(
+                    e.PlaylistId, CancellationToken.None);
+
+                if (IsDisposed) return;
+
+                CancelBackgroundLoad();
+                _searchResults.Clear();
+                _searchResults.AddRange(songs);
+                AppendSearchResults(songs, true);
+
+                // 榜单是一次性完整列表，禁用分页。
+                paginationBar.SetPagination(1, Math.Max(1, songs.Count), songs.Count);
+                lblResultSummary.Text = string.Format("榜单「{0}」　共 {1} 首",
+                    e.PlaylistName, songs.Count);
+                UpdateStatus(string.Format("已加载榜单「{0}」{1} 首", e.PlaylistName, songs.Count));
+                lblPrefetchStatus.Visible = false;
+
+                // 标记当前显示的是榜单而非工具栏模式，供模式切换时正确处理快照。
+                // 榜单不属于 BrowseMode 枚举，单独存一份，避免污染收藏/搜索的模式快照。
+                _showingRanking = true;
+                _rankingSnapshot = new BrowseSnapshot
+                {
+                    Results = new List<Song>(_searchResults),
+                    Summary = lblResultSummary.Text,
+                    Status = statusLabel.Text,
+                    CurrentPage = paginationBar.CurrentPage,
+                    TotalCount = paginationBar.TotalCount,
+                    PageSize = paginationBar.PageSize,
+                    KeywordText = txtKeyword.Text,
+                    SearchTypeIndex = cboSearchType.SelectedIndex,
+                    LanguageComboText = cboLanguage.SelectedItem as string ?? "全部"
+                };
+            }
+            catch (Exception ex)
+            {
+                _logger.Error("加载榜单失败", ex);
+                UpdateStatus("加载榜单失败：" + ex.Message);
+                MessageBox.Show("加载榜单失败：" + ex.Message, "KtvDownloader",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                SetSearchBusy(false);
+            }
+        }
+
         private async Task LoadRankingAsync(int page)
         {
             await LoadPageAsync(
@@ -497,6 +645,8 @@ namespace KtvDownloader.Forms
                 if (dialog.SelectedLanguage != null)
                 {
                     var lang = dialog.SelectedLanguage;
+                    _categoryLanguage = lang;
+                    _categoryTag = null;
                     await LoadPageAsync(
                         "分类：" + lang, 1,
                         (offset, limit, ct) => _searchService.GetSongsByLanguageAsync(lang, offset, limit, ct),
@@ -505,6 +655,8 @@ namespace KtvDownloader.Forms
                 else if (dialog.SelectedTag != null)
                 {
                     var tag = dialog.SelectedTag;
+                    _categoryTag = tag;
+                    _categoryLanguage = null;
                     await LoadPageAsync(
                         "分类：" + tag, 1,
                         (offset, limit, ct) => _searchService.GetSongsByTagAsync(tag, offset, limit, ct),
@@ -514,6 +666,182 @@ namespace KtvDownloader.Forms
         }
 
         /// <summary>收藏：从本地收藏文件读取。</summary>
+        // ── 主界面下载选项（取代设置窗口里重复的几项）──────────────────────
+
+        private static int FormatToConvertIndex(OutputFormat format)
+        {
+            switch (format)
+            {
+                case OutputFormat.Wav: return 1;
+                case OutputFormat.Mp3: return 2;
+                default: return 0;
+            }
+        }
+
+        private OutputFormat ConvertIndexToFormat(int index)
+        {
+            var text = index >= 0 && index < cboConvert.Items.Count ? cboConvert.Items[index].ToString() : "MP4";
+            if (string.Equals(text, "WAV", StringComparison.OrdinalIgnoreCase)) return OutputFormat.Wav;
+            if (string.Equals(text, "MP3", StringComparison.OrdinalIgnoreCase)) return OutputFormat.Mp3;
+            return OutputFormat.Mp4;
+        }
+
+        private void OnDownloadOptionChanged(object sender, EventArgs e)
+        {
+            cboConvert.Enabled = chkConvertMp4.Checked;
+
+            _config.DefaultResolution = cboResolution.SelectedItem as string ?? _config.DefaultResolution;
+            if (cboVocal.SelectedIndex >= 0) _config.DefaultVocal = (VocalOption)cboVocal.SelectedIndex;
+            _config.ConvertToMp4 = chkConvertMp4.Checked;
+            _config.OutputFormat = ConvertIndexToFormat(cboConvert.SelectedIndex);
+            _configStore.Save(_config);
+        }
+
+        // ── 本地：下载目录里已下载的歌曲 ─────────────────────────────
+
+        private static readonly string[] LocalExtensions = { ".mp4", ".ts", ".mp3", ".wav" };
+
+        /// <summary>本地文件名里的歌号：<c>歌名-歌手 [7300654].mp4</c>（音轨分离的 -原唱/-伴奏 后缀也能认）。</summary>
+        private static readonly System.Text.RegularExpressions.Regex MusicNoInFileName =
+            new System.Text.RegularExpressions.Regex(@"\[(\d+)\]");
+
+        /// <summary>
+        /// 列出下载目录里已下载的歌曲。按文件名里的歌号去曲库取回完整信息，
+        /// 同一首歌的多个产物（原唱/伴奏/不同格式）只列一次；取不到的（曲库没有或旧命名）
+        /// 用文件名构造一条，照样能预览。
+        /// </summary>
+        private async Task LoadLocalSongsAsync()
+        {
+            var directory = _config.OutputDirectory;
+            txtKeyword.Enabled = false;
+            cboSearchType.Enabled = false;
+            cboLanguage.Enabled = false;
+
+            try
+            {
+                if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+                {
+                    _searchResults.Clear();
+                    lvResults.Items.Clear();
+                    lblResultSummary.Text = "下载目录不存在";
+                    paginationBar.SetPagination(1, _config.PageSize, 0);
+                    UpdateStatus("下载目录不存在：" + directory);
+                    return;
+                }
+
+                var files = Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly)
+                    .Where(f => LocalExtensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase) &&
+                                !f.EndsWith(".decrypted.ts", StringComparison.OrdinalIgnoreCase))
+                    .Select(f => new FileInfo(f))
+                    .OrderByDescending(f => f.LastWriteTimeUtc)
+                    .ToList();
+
+                var songs = new List<Song>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var databaseReady = _searchService != null && await IsDatabaseReadyAsync();
+
+                foreach (var file in files)
+                {
+                    var match = MusicNoInFileName.Match(file.Name);
+                    var key = match.Success ? match.Groups[1].Value : Path.GetFileNameWithoutExtension(file.Name);
+                    if (!seen.Add(key)) continue;
+
+                    Song song = null;
+                    if (match.Success && databaseReady)
+                    {
+                        try { song = await _searchService.GetByMusicNoAsync(key); }
+                        catch (Exception ex) { _logger.Warn("本地歌曲查曲库失败: " + ex.Message); }
+                    }
+
+                    if (song == null)
+                    {
+                        var title = Path.GetFileNameWithoutExtension(file.Name);
+                        if (match.Success) title = title.Replace(match.Value, string.Empty).Trim();
+                        var dash = title.LastIndexOf('-');
+                        song = new Song
+                        {
+                            Id = file.FullName,
+                            MusicNo = match.Success ? key : string.Empty,
+                            Name = dash > 0 ? title.Substring(0, dash).Trim() : title,
+                            NameTrim = dash > 0 ? title.Substring(0, dash).Trim() : title,
+                            Singer = dash > 0 ? title.Substring(dash + 1).Trim() : string.Empty,
+                            Language = "本地",
+                            FileName = file.Name
+                        };
+                    }
+
+                    songs.Add(song);
+                }
+
+                _searchResults.Clear();
+                _searchResults.AddRange(songs);
+                AppendSearchResults(songs, true);
+                paginationBar.SetPagination(1, Math.Max(_config.PageSize, songs.Count), songs.Count);
+                lblResultSummary.Text = string.Format("本地 {0} 首（{1}）", songs.Count, directory);
+                UpdateStatus(songs.Count == 0 ? "下载目录里还没有歌曲" : "已加载本地歌曲，双击或点「预览」直接播放本地文件");
+            }
+            catch (Exception ex)
+            {
+                _logger.Error("加载本地歌曲失败", ex);
+                UpdateStatus("加载本地歌曲失败：" + ex.Message);
+            }
+        }
+
+        // ── 清理（设置窗口调用）────────────────────────────────────────
+
+        /// <summary>
+        /// 执行清理。曲库重置前先关掉搜索服务的连接（否则 muse.db 被占用删不掉），
+        /// 清理设置后把内存里的配置恢复默认，清理收藏/剪辑模板后重新加载。
+        /// </summary>
+        private CleanupResult RunCleanup(IList<CleanupItem> items)
+        {
+            if (items.Contains(CleanupItem.Downloads) && _downloadQueue != null && _downloadQueue.ActiveTaskCount > 0)
+            {
+                MessageBox.Show(this, "还有下载任务在进行，已跳过「已下载的歌曲」。请等下载完成或取消后再清理。",
+                    "清理", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                items = items.Where(i => i != CleanupItem.Downloads).ToList();
+            }
+
+            var resetDatabase = items.Contains(CleanupItem.Database);
+            if (resetDatabase) CloseDatabaseServices();
+
+            var result = CleanupService.Execute(items, _config.OutputDirectory, _config.DatabasePath);
+
+            if (items.Contains(CleanupItem.Settings))
+            {
+                var keepOutput = _config.OutputDirectory;
+                _config = AppConfig.CreateDefault();
+                _config.OutputDirectory = keepOutput;   // 下载目录保留，免得刚清完就找不到文件
+                _config.Normalize();
+                _overlayComposition.ReplaceWith(new OverlayComposition());
+            }
+
+            if (resetDatabase)
+            {
+                _config.DatabasePath = string.Empty;
+                _prefetchCache = null;
+                _searchResults.Clear();
+                lvResults.Items.Clear();
+                _modeSnapshots.Clear();
+            }
+
+            _configStore.Save(_config);
+
+            if (resetDatabase)
+            {
+                RebuildDatabaseServices();
+                UpdateStatus("曲库已重置，可在「曲库 → 更新曲库」重新下载");
+            }
+            else
+            {
+                UpdateStatus("清理完成");
+            }
+
+            _logger.Info("清理完成: " + string.Join(",", items.Select(i => i.ToString()).ToArray()) +
+                         " 删除 " + result.Files + " 个文件");
+            return result;
+        }
+
         private async Task LoadFavoritesAsync()
         {
             try
@@ -988,6 +1316,34 @@ namespace KtvDownloader.Forms
             });
         }
 
+
+        /// <summary>分类结果翻页：复用当前选中的语种/标签，避免落到搜索翻页逻辑。</summary>
+        private async Task LoadCategoryPageAsync(int page)
+        {
+            if (!string.IsNullOrEmpty(_categoryTag))
+            {
+                var tag = _categoryTag;
+                await LoadPageAsync(
+                    "分类：" + tag, page,
+                    (offset, limit, ct) => _searchService.GetSongsByTagAsync(tag, offset, limit, ct),
+                    null);
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(_categoryLanguage))
+            {
+                var lang = _categoryLanguage;
+                await LoadPageAsync(
+                    "分类：" + lang, page,
+                    (offset, limit, ct) => _searchService.GetSongsByLanguageAsync(lang, offset, limit, ct),
+                    null);
+                return;
+            }
+
+            // 没有分类上下文（例如切回来只恢复了列表），走普通搜索翻页兜底。
+            await LoadSearchPageAsync(page);
+        }
+
         /// <summary>翻页。</summary>
         private async void OnPageChanged(object sender, int page)
         {
@@ -1003,9 +1359,15 @@ namespace KtvDownloader.Forms
                 return;
             }
 
-            if (_browseMode == BrowseMode.Favorites)
+            if (_browseMode == BrowseMode.Favorites || _browseMode == BrowseMode.Local)
             {
-                // 收藏不分页，忽略。
+                // 收藏 / 本地不分页，忽略。
+                return;
+            }
+
+            if (_browseMode == BrowseMode.ByCategory)
+            {
+                await LoadCategoryPageAsync(page);
                 return;
             }
 
@@ -1133,6 +1495,12 @@ namespace KtvDownloader.Forms
                 return;
             }
 
+            if (_browseMode == BrowseMode.ByCategory)
+            {
+                await LoadCategoryPageAsync(1);
+                return;
+            }
+
             if (_lastKeyword.Length > 0 && _prefetchCache != null)
             {
                 // 缓存里已全部数据，直接重新分页。
@@ -1146,6 +1514,116 @@ namespace KtvDownloader.Forms
                 await LoadSearchPageAsync(1);
             }
         }
+
+
+        #region 模式结果快照
+
+        /// <summary>一个浏览模式最近一次的结果快照，切回时原样恢复。</summary>
+        private sealed class BrowseSnapshot
+        {
+            public List<Song> Results;
+            public List<Song> PrefetchCache;
+            public string Keyword;
+            public bool SearchBySinger;
+            public string Language;
+            public SearchQuery Query;
+            public bool IsCombined;
+            public string Summary;
+            public string Status;
+            public int CurrentPage;
+            public int TotalCount;
+            public int PageSize;
+            public string KeywordText;
+            public int SearchTypeIndex;
+            public string LanguageComboText;
+            public bool HasContent;
+            public string PrefetchStatus;
+            public bool PrefetchStatusVisible;
+        }
+
+        private void SaveCurrentModeSnapshot()
+        {
+            var snapshot = new BrowseSnapshot
+            {
+                Results = new List<Song>(_searchResults),
+                PrefetchCache = _prefetchCache != null
+                    ? new List<Song>(_prefetchCache) : null,
+                Keyword = _lastKeyword,
+                SearchBySinger = _lastSearchBySinger,
+                Language = _lastLanguage,
+                Query = _lastQuery,
+                IsCombined = _lastIsCombined,
+                Summary = lblResultSummary.Text,
+                Status = statusLabel.Text,
+                CurrentPage = paginationBar.CurrentPage,
+                TotalCount = paginationBar.TotalCount,
+                PageSize = paginationBar.PageSize,
+                KeywordText = txtKeyword.Text,
+                SearchTypeIndex = cboSearchType.SelectedIndex,
+                LanguageComboText = cboLanguage.SelectedItem as string ?? "全部",
+                HasContent = lvResults.Items.Count > 0,
+                PrefetchStatus = lblPrefetchStatus.Text,
+                PrefetchStatusVisible = lblPrefetchStatus.Visible
+            };
+            _modeSnapshots[_browseMode] = snapshot;
+        }
+
+        private bool RestoreModeSnapshot(BrowseMode mode)
+        {
+            BrowseSnapshot snapshot;
+            if (!_modeSnapshots.TryGetValue(mode, out snapshot)) return false;
+
+            CancelBackgroundLoad();
+
+            _searchResults.Clear();
+            _searchResults.AddRange(snapshot.Results);
+            _prefetchCache = snapshot.PrefetchCache != null
+                ? new List<Song>(snapshot.PrefetchCache) : null;
+
+            _lastKeyword = snapshot.Keyword;
+            _lastSearchBySinger = snapshot.SearchBySinger;
+            _lastLanguage = snapshot.Language;
+            _lastQuery = snapshot.Query;
+            _lastIsCombined = snapshot.IsCombined;
+
+            AppendSearchResults(snapshot.Results, true);
+            paginationBar.SetPagination(
+                Math.Max(1, snapshot.CurrentPage),
+                snapshot.PageSize,
+                snapshot.TotalCount);
+            lblResultSummary.Text = snapshot.Summary;
+            statusLabel.Text = snapshot.Status;
+            txtKeyword.Text = snapshot.KeywordText;
+            cboSearchType.SelectedIndex = Math.Max(0, snapshot.SearchTypeIndex);
+            SetComboItem(cboLanguage, snapshot.LanguageComboText);
+
+            lblPrefetchStatus.Text = snapshot.PrefetchStatus;
+            lblPrefetchStatus.Visible = snapshot.PrefetchStatusVisible;
+            SetSearchBusy(false);
+            return true;
+        }
+
+        private static void SetComboItem(ComboBox combo, string text)
+        {
+            if (combo == null) return;
+            if (string.IsNullOrEmpty(text))
+            {
+                if (combo.Items.Count > 0) combo.SelectedIndex = 0;
+                return;
+            }
+            for (var i = 0; i < combo.Items.Count; i++)
+            {
+                if (string.Equals(combo.Items[i] as string, text, StringComparison.Ordinal))
+                {
+                    combo.SelectedIndex = i;
+                    return;
+                }
+            }
+            if (!combo.Items.Contains(text)) combo.Items.Add(text);
+            combo.SelectedItem = text;
+        }
+
+        #endregion
 
         private void OnSearchClick(object sender, EventArgs e)
         {
@@ -1468,6 +1946,10 @@ namespace KtvDownloader.Forms
         {
             try
             {
+                // 「本地」列表里曲库查不到的歌，Id 就是文件路径。
+                if (song != null && !string.IsNullOrEmpty(song.Id) && Path.IsPathRooted(song.Id) && File.Exists(song.Id))
+                    return song.Id;
+
                 var directory = _config.OutputDirectory;
                 if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return null;
                 return SongFileNaming.FindExistingFile(directory, song);
@@ -1564,12 +2046,9 @@ namespace KtvDownloader.Forms
                 Resolution = resolution,
                 Vocal = vocal,
                 ConvertToMp4 = chkConvertMp4.Checked,
+                Format = ConvertIndexToFormat(cboConvert.SelectedIndex),
                 AudioBitrateKbps = 192,
-                DeleteIntermediateFiles = true,
-
-                // 入队时深拷贝一份（Clone 在 DownloadOptions.Clone 里做）：
-                // 批量下载可能跑几十分钟，期间用户改了配置，已经在跑的任务不该跟着变。
-                Overlay = _overlayComposition
+                DeleteIntermediateFiles = true
             };
         }
 
@@ -1597,7 +2076,7 @@ namespace KtvDownloader.Forms
 
             var form = new PreviewForm(
                 _logger, song, _previewService, durationSeconds,
-                _overlayComposition, _overlayStore, _mediaService);
+                null, null, _mediaService);   // 剪辑独立：预览窗口不再显示叠加层、不提供剪辑入口
 
             form.FormClosed += (sender, args) =>
             {
@@ -1816,8 +2295,8 @@ namespace KtvDownloader.Forms
                     var result = MessageBox.Show(
                         string.Format("发现新的曲库版本。{0}{0}本地版本：{1}{0}最新版本：{2}{0}{0}是否立即更新？（约 418MB）",
                             Environment.NewLine,
-                            info.LocalVersion ?? "未知",
-                            info.Version ?? "未知"),
+                            DatabaseVersionFormatter.ToDateText(info.LocalVersion),
+                            DatabaseVersionFormatter.ToDateText(info.Version)),
                         "曲库更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
 
                     if (result == DialogResult.Yes) await UpdateDatabaseAsync();
@@ -1826,7 +2305,7 @@ namespace KtvDownloader.Forms
                 else
                 {
                     MessageBox.Show("曲库已是最新版本。" + Environment.NewLine +
-                                    "版本：" + (info.Version ?? "未知"),
+                                    "版本：" + DatabaseVersionFormatter.ToDateText(info.Version),
                         "曲库更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     UpdateStatus("曲库已是最新");
                 }
@@ -1875,6 +2354,11 @@ namespace KtvDownloader.Forms
             menuItemUpdateDatabase.Enabled = false;
             menuItemCheckUpdate.Enabled = false;
 
+            // 关键：先关闭曲库连接，释放 muse.db 的文件句柄。
+            // SQLite 用连接池，不关的话替换文件时报"另一个进程正在使用"。
+            // 下载任务用的是别的管线，不受影响。
+            CloseDatabaseServices();
+
             // 非模态显示进度，用户仍可取消。
             progressForm.Show(this);
 
@@ -1903,6 +2387,7 @@ namespace KtvDownloader.Forms
             {
                 progressForm.Close();
                 UpdateStatus("曲库更新已取消");
+                RebuildDatabaseServices();   // 曲库没换成，恢复服务，否则界面一直没曲库
             }
             catch (Exception ex)
             {
@@ -1911,6 +2396,7 @@ namespace KtvDownloader.Forms
                 UpdateStatus("曲库更新失败");
                 MessageBox.Show("曲库更新失败：" + ex.Message, "KtvDownloader",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
+                RebuildDatabaseServices();   // 更新失败也要恢复曲库连接
             }
             finally
             {
@@ -1926,7 +2412,10 @@ namespace KtvDownloader.Forms
                 var total = await Task.Run(() => _searchService.TotalSongCount);
                 var version = _databaseUpdateService.ReadLocalVersion(_config.DatabasePath);
                 statusSpring.Text = string.Format("曲库：{0} 首  版本 {1}  {2}",
-                    total, version ?? "未知", Path.GetFileName(_config.DatabasePath));
+                    total, DatabaseVersionFormatter.ToDateText(version), Path.GetFileName(_config.DatabasePath));
+
+                // 曲库就绪后填充「榜单」按钮右下角小三角的二级菜单（type=2 的 9 个真实榜单）。
+                await LoadRankingMenuAsync();
             }
             catch (Exception ex)
             {
@@ -1981,11 +2470,19 @@ namespace KtvDownloader.Forms
 
         private async void OnPlaylistsClick(object sender, EventArgs e)
         {
+            await OpenPlaylistBrowserAsync(0);
+        }
+
+        /// <summary>
+        /// 打开歌单/榜单浏览窗口。initialType: 0=全部, 2=榜单。
+        /// </summary>
+        private async Task OpenPlaylistBrowserAsync(int initialType)
+        {
             if (!await EnsureDatabaseReadyAsync()) return;
 
             try
             {
-                using (var form = new PlaylistForm(_playlistService, _logger))
+                using (var form = new PlaylistForm(_playlistService, _logger, initialType))
                 {
                     form.ShowDialog(this);
 
@@ -2025,7 +2522,15 @@ namespace KtvDownloader.Forms
         {
             using (var form = new SettingsForm(_config))
             {
-                if (form.ShowDialog(this) != DialogResult.OK) return;
+                form.CleanupHandler = RunCleanup;
+
+                if (form.ShowDialog(this) != DialogResult.OK)
+                {
+                    // 只做了清理、没点确定：曲库被重置的话提示重新下载。
+                    if (form.CleanedUp && string.IsNullOrEmpty(DatabasePathResolver.Resolve(_config.DatabasePath)))
+                        CheckDatabase();
+                    return;
+                }
 
                 // 记住改动前的值，用来判断到底哪些东西需要重建。
                 var oldDatabasePath = _config.DatabasePath;
